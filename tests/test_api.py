@@ -2,11 +2,12 @@ import contextlib
 import json
 import socket
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from llm_coding_bench.api import APIError, request_chat
+from llm_coding_bench.api import APIError, _redact_text, request_chat
 
 
 @contextlib.contextmanager
@@ -83,7 +84,197 @@ class ChatClientTests(unittest.TestCase):
         self.assertEqual(result["response"]["usage"]["total_tokens"], 7)
         self.assertEqual(result["response"]["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(result["raw_response"], stream.decode())
-        self.assertIsNotNone(result["first_content_seconds"])
+        self.assertIsNotNone(result["first_token_seconds"])
+        self.assertIsNone(result["first_content_seconds"])
+
+    def test_tool_function_name_counts_as_first_token(self):
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function"}]}}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"name": "search"}}]}, "finish_reason": "tool_calls"}]},
+        ]
+        stream = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
+
+        def respond(handler, body):
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, "", {"stream": True}, 2)
+        self.assertIsNotNone(result["first_token_seconds"])
+        self.assertIsNone(result["first_content_seconds"])
+        self.assertEqual(result["response"]["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "search")
+
+    def test_empty_key_omits_auth_and_preserves_payload(self):
+        observed = []
+        payload = {"model": "test", "stream": False, "temperature": 0.2, "messages": []}
+
+        def respond(handler, body):
+            observed.append((handler.headers.get("Authorization"), json.loads(body)))
+            reply(handler, 200, b'{"choices": []}')
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "environment-secret"}):
+            with server_for(handler_for(respond)) as url:
+                request_chat(url, "", payload, 2)
+        self.assertEqual(observed, [(None, payload)])
+
+    def test_reasoning_precedes_visible_content_and_usage_is_not_summed(self):
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]},
+            {"choices": [{"index": 0, "delta": {"reasoning_content": "think"}}]},
+            {"choices": [{"index": 0, "delta": {"reasoning": " more"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "answer"}, "finish_reason": "stop"}], "usage": {"total_tokens": 5}},
+            {"choices": [], "usage": {"total_tokens": 5}},
+        ]
+
+        def respond(handler, body):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.end_headers()
+            for index, chunk in enumerate(chunks):
+                if index == 3:
+                    time.sleep(0.08)
+                handler.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                handler.wfile.flush()
+            handler.wfile.write(b"data: [DONE]\n\n")
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, "", {"stream": True}, 2)
+        message = result["response"]["choices"][0]["message"]
+        self.assertEqual(message["reasoning_content"], "think")
+        self.assertEqual(message["reasoning"], " more")
+        self.assertEqual(message["content"], "answer")
+        self.assertGreater(result["first_content_seconds"] - result["first_token_seconds"], 0.04)
+        self.assertEqual(result["response"]["usage"]["total_tokens"], 5)
+
+    def test_total_deadline_interrupts_continuous_stream(self):
+        def respond(handler, body):
+            handler.send_response(200)
+            handler.end_headers()
+            try:
+                for _ in range(100):
+                    handler.wfile.write(b": keepalive\n\n")
+                    handler.wfile.flush()
+                    time.sleep(0.02)
+            except OSError:
+                pass
+
+        with server_for(handler_for(respond)) as url:
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 0.15, read_timeout=0.1)
+        self.assertEqual(caught.exception.reason, "total_timeout")
+        self.assertEqual(caught.exception.attempts, 1)
+
+    def test_blocked_dns_obeys_deadlines_and_shares_lookup(self):
+        release = threading.Event()
+        calls = []
+
+        def blocked_lookup(*args):
+            calls.append(args)
+            release.wait(2)
+            return []
+
+        try:
+            with patch("llm_coding_bench.api.socket.getaddrinfo", blocked_lookup):
+                started = time.monotonic()
+                with self.assertRaises(APIError) as caught:
+                    request_chat("http://blocked.invalid", "", {}, 1, retries=1, connect_timeout=0.05)
+                elapsed = time.monotonic() - started
+                self.assertEqual(caught.exception.reason, "connect_timeout")
+                self.assertEqual(caught.exception.attempts, 2)
+                self.assertEqual(len(calls), 1)
+                self.assertLess(elapsed, 0.8)
+                with self.assertRaises(APIError) as caught:
+                    request_chat("http://blocked.invalid", "", {}, 0.05, retries=0, connect_timeout=1)
+                self.assertEqual(caught.exception.reason, "total_timeout")
+                self.assertEqual(len(calls), 1)
+        finally:
+            release.set()
+
+    def test_stalled_stream_has_read_inactivity_timeout(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b": ready\n\n")
+            handler.wfile.flush()
+            time.sleep(0.2)
+
+        with server_for(handler_for(respond)) as url:
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 2, retries=2, read_timeout=0.05)
+        self.assertEqual(caught.exception.reason, "read_timeout")
+        self.assertEqual(len(calls), 1)
+
+    def test_response_redacts_key(self):
+        def respond(handler, body):
+            reply(handler, 200, b'{"choices": [{"message": {"content": "secret-key"}}]}')
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, "secret-key", {}, 2)
+        self.assertIsNone(result["raw_response"])
+        self.assertTrue(result["raw_response_redacted"])
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "secret-key")
+
+    def test_escaped_and_fragmented_secrets_never_appear_in_raw_stream(self):
+        key = "sécret123"
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"content": "sécr"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "et123"}, "finish_reason": "stop"}]},
+        ]
+        stream = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
+
+        def respond(handler, body):
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, key, {"stream": True}, 2)
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], key)
+        self.assertIsNone(result["raw_response"])
+        self.assertTrue(result["raw_response_redacted"])
+
+    def test_escaped_secret_in_overwritten_stream_field_is_redacted(self):
+        key = "sécret123"
+        chunks = [
+            {"id": key, "choices": []},
+            {"id": "safe", "choices": []},
+        ]
+        stream = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
+
+        def respond(handler, body):
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, key, {"stream": True}, 2)
+        self.assertTrue(result["raw_response_redacted"])
+        self.assertNotIn(key, result["raw_response"])
+        self.assertNotIn("\\u00e9", result["raw_response"])
+
+    def test_short_key_redaction_does_not_expand_text(self):
+        text = "x" * 4096
+        redacted = _redact_text(text, "x")
+        self.assertEqual(len(redacted), len(text))
+        self.assertNotIn("x", redacted)
+        self.assertEqual(_redact_text(redacted, "x"), redacted)
+
+    def test_redaction_marker_never_contains_the_key(self):
+        for key in ("REDACTED", "A"):
+            with self.subTest(key=key):
+                chunks = [{"id": key, "choices": []}, {"id": "safe", "choices": []}]
+                stream = ("".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n").encode()
+
+                def respond(handler, body):
+                    reply(handler, 200, stream, "text/event-stream")
+
+                with server_for(handler_for(respond)) as url:
+                    result = request_chat(url, key, {"stream": True}, 2)
+                self.assertTrue(result["raw_response_redacted"])
+                self.assertNotIn(key, result["raw_response"])
+                event = result["raw_response"].split("\n\n")[0]
+                self.assertNotIn(key, json.dumps(json.loads(event[6:]), ensure_ascii=False))
+                redacted = _redact_text("prefix" + key + "suffix", key)
+                self.assertNotIn(key, redacted)
+                self.assertEqual(_redact_text(redacted, key), redacted)
 
     def test_http_parameter_rejection_is_not_retried_or_echoed(self):
         requests = []
@@ -99,6 +290,29 @@ class ChatClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.attempts, 1)
         self.assertIn("400", str(caught.exception))
         self.assertNotIn("secret", str(caught.exception))
+
+    def test_only_structured_tool_capability_errors_are_unsupported(self):
+        examples = [
+            ({"error": {"code": "tool_calls_not_supported", "message": "secret-key"}}, "unsupported_tool_calling"),
+            ({"error": {"code": "unsupported_feature", "param": "tools"}}, "unsupported_tool_calling"),
+            ({"error": {"code": "unsupported_feature", "param": "temperature"}}, "http_error"),
+            ({"error": {"message": "tools are not supported"}}, "http_error"),
+        ]
+        for body, expected in examples:
+            with self.subTest(body=body):
+                calls = []
+
+                def respond(handler, request_body):
+                    calls.append(request_body)
+                    reply(handler, 400, json.dumps(body).encode())
+
+                with server_for(handler_for(respond)) as url:
+                    with self.assertRaises(APIError) as caught:
+                        request_chat(url, "secret-key", {}, 2, retries=2)
+                self.assertEqual(caught.exception.reason, expected)
+                self.assertEqual(caught.exception.attempts, 1)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn("secret-key", str(caught.exception))
 
     def test_transport_retry_only_before_response(self):
         calls = []

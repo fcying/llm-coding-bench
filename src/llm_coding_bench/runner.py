@@ -1,6 +1,8 @@
 """Single-turn and controlled tool-dialogue benchmark execution."""
 
 import json
+import math
+import re
 import time
 
 from .api import APIError, request_chat
@@ -16,13 +18,84 @@ def _equal_json(left, right):
 
 
 def _message(response):
+    if not isinstance(response, dict):
+        raise ValueError("response is not an object")
     choices = response.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("response has no completion choice")
     message = choices[0].get("message")
     if not isinstance(message, dict):
         raise ValueError("response has no message")
-    return message
+    return message, choices[0].get("finish_reason")
+
+
+def _conversation_message(message):
+    saved = {}
+    for key in ("role", "content", "refusal", "reasoning_content", "reasoning", "tool_call_id"):
+        if key in message and (message[key] is None or isinstance(message[key], str)):
+            saved[key] = message[key]
+    if isinstance(message.get("tool_calls"), list):
+        saved["tool_calls"] = []
+        for call in message["tool_calls"]:
+            if not isinstance(call, dict):
+                continue
+            entry = {}
+            for key in ("id", "type"):
+                if isinstance(call.get(key), str):
+                    entry[key] = call[key]
+            function = call.get("function")
+            if isinstance(function, dict):
+                entry["function"] = {}
+                for key in ("name", "arguments"):
+                    if isinstance(function.get(key), str):
+                        entry["function"][key] = function[key]
+            saved["tool_calls"].append(entry)
+    return saved
+
+
+def _candidate_source(content):
+    fences = list(re.finditer(r"(?m)^[ \t]{0,3}```[^\r\n]*", content))
+    if not fences:
+        return content
+    if len(fences) != 2:
+        raise ValueError("ambiguous markdown fences")
+    opening, closing = fences
+    if (not re.fullmatch(r"[ \t]{0,3}```[^`\r\n]*", opening.group())
+            or not re.fullmatch(r"[ \t]{0,3}```[ \t]*", closing.group())):
+        raise ValueError("ambiguous markdown fences")
+    start = opening.end()
+    if content[start:start + 2] == "\r\n":
+        start += 2
+    elif content[start:start + 1] == "\n":
+        start += 1
+    else:
+        raise ValueError("ambiguous markdown fences")
+    end = closing.start()
+    if end > start and content[end - 1:end] == "\n":
+        end -= 1
+        if end > start and content[end - 1:end] == "\r":
+            end -= 1
+    return content[start:end]
+
+
+def _usage(response):
+    usage = response.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    details = usage.get("completion_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    values = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        values[key] = None
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2 ** 63 - 1:
+            values[key] = value
+    value = details.get("reasoning_tokens")
+    values["reasoning_tokens"] = None
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2 ** 63 - 1:
+        values["reasoning_tokens"] = value
+    return values
 
 
 def _tool_rounds(tool):
@@ -75,6 +148,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
               "reason": None, "responses": [], "metrics": {}}
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": task["prompt"]}]
+    result["conversation"] = [dict(message) for message in messages]
     calls = []
     tool_rounds = []
     round_index = 0
@@ -83,29 +157,75 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
     tool_metrics = {"calls": 0, "correct_tool": 0, "correct_arguments": 0,
                     "successful_calls": 0, "invalid_calls": 0, "repeated_calls": 0,
                     "task_completed": False}
+    failed_attempts = 0
+    request_failed = False
+    failed_duration = 0.0
+    sandbox_duration = 0.0
     try:
         if task["kind"] == "tool":
-            capabilities = connection.get("capabilities", {})
-            if capabilities.get("tool_calling") is False:
-                result.update(status="Unsupported", reason="declared_tool_calling_unsupported")
-                return result
             tool_rounds = _tool_rounds(task["tool"])
-            if capabilities.get("parallel_tool_calls") is False and any(len(group) > 1 for group in tool_rounds):
-                result.update(status="Unsupported", reason="declared_parallel_tool_calls_unsupported")
-                return result
         while True:
-            payload = dict(connection.get("parameters", {}))
-            payload.update({"model": connection["model"], "messages": list(messages)})
+            payload = {"model": connection["model"], "messages": list(messages), "stream": True}
             if task["kind"] == "tool":
                 payload["tools"] = task["tool"]["schemas"]
-            reply = request(connection["base_url"], connection["api_key"], payload,
-                            connection.get("timeout", 60), connection.get("retries", 2))
-            result["responses"].append({"raw": reply["raw_response"],
+            request_started = time.monotonic()
+            try:
+                reply = request(connection["base_url"], connection["api_key"], payload,
+                                connection.get("timeout", 60), connection.get("retries", 2),
+                                connect_timeout=connection.get("connect_timeout", 10),
+                                read_timeout=connection.get("read_timeout", 30))
+            except APIError:
+                failed_duration += time.monotonic() - request_started
+                raise
+            response = reply["response"]
+            usage = _usage({})
+            if isinstance(response, dict):
+                usage = _usage(response)
+            server_rate = None
+            if isinstance(response, dict) and isinstance(response.get("timings"), dict):
+                rate = response["timings"].get("predicted_per_second")
+                if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+                    try:
+                        if math.isfinite(rate) and rate > 0:
+                            server_rate = rate
+                    except OverflowError:
+                        pass
+            result["responses"].append({"raw": reply.get("raw_response"),
+                                        "raw_response_redacted": reply.get("raw_response_redacted", False),
                                         "duration_seconds": reply["duration_seconds"],
+                                        "first_token_seconds": reply.get("first_token_seconds"),
                                         "first_content_seconds": reply["first_content_seconds"],
-                                        "attempts": reply["attempts"]})
-            message = _message(reply["response"])
-            tool_calls = message.get("tool_calls") or []
+                                        "attempts": reply["attempts"], "usage": usage,
+                                        "server_tokens_per_second": server_rate})
+            try:
+                message, finish_reason = _message(response)
+            except ValueError:
+                result.update(status="Failed", reason="invalid_model_response")
+                break
+            messages.append(message)
+            result["conversation"].append(_conversation_message(message))
+            if task["kind"] == "coding" and isinstance(message.get("content"), str):
+                result["raw_answer"] = message["content"]
+            if finish_reason == "length":
+                if task["kind"] == "coding" and isinstance(message.get("content"), str):
+                    try:
+                        result["candidate_source"] = _candidate_source(message["content"])
+                    except ValueError:
+                        pass
+                result.update(status="Truncated Response", reason="length")
+                break
+            if finish_reason not in (None, "stop", "tool_calls"):
+                result.update(status="Failed", reason="unexpected_finish_reason")
+                break
+            tool_calls = message.get("tool_calls")
+            if tool_calls is None:
+                tool_calls = []
+            if not isinstance(tool_calls, list):
+                result.update(status="Failed", reason="invalid_tool_call")
+                break
+            if (finish_reason == "tool_calls" and not tool_calls) or (finish_reason == "stop" and tool_calls):
+                result.update(status="Failed", reason="invalid_finish_reason")
+                break
             if task["kind"] != "tool" and tool_calls:
                 result.update(status="Failed", reason="unexpected_tool_call")
                 break
@@ -159,10 +279,11 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                     tool_metrics["correct_arguments"] += 1
                 if len(matched) != len(tool_calls):
                     break
-                messages.append(message)
                 for call_id, fixture in matched:
-                    messages.append({"role": "tool", "tool_call_id": call_id,
-                                     "content": json.dumps(fixture["result"], separators=(",", ":"))})
+                    tool_message = {"role": "tool", "tool_call_id": call_id,
+                                    "content": json.dumps(fixture["result"], separators=(",", ":"))}
+                    messages.append(tool_message)
+                    result["conversation"].append(dict(tool_message))
                     if not (isinstance(fixture["result"], dict) and "error" in fixture["result"]):
                         tool_metrics["successful_calls"] += 1
                 round_index += 1
@@ -189,18 +310,32 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 else:
                     result.update(status="Failed", reason="incorrect_tool_result")
             elif task["kind"] == "coding":
-                result["candidate_source"] = content
-                if content.strip().startswith("```"):
-                    result.update(status="Failed", reason="unexpected_markdown_fence")
-                elif sandbox_runner is None:
+                result["raw_answer"] = content
+                try:
+                    source = _candidate_source(content)
+                except ValueError:
+                    result.update(status="Failed", reason="ambiguous_markdown_fences")
+                    break
+                result["candidate_source"] = source
+                if sandbox_runner is None:
                     result.update(status="Infrastructure Error", reason="sandbox_unavailable")
                 else:
-                    result.update(sandbox_runner(task, content))
+                    sandbox_started = time.monotonic()
+                    try:
+                        result.update(sandbox_runner(task, source))
+                    finally:
+                        sandbox_duration += time.monotonic() - sandbox_started
             else:
                 result.update(status="Infrastructure Error", reason="unknown_task_kind")
             break
     except APIError as exc:
-        result.update(status="Infrastructure Error", reason="api_error", error=str(exc))
+        request_failed = True
+        failed_attempts = exc.attempts
+        result.update(status="API Error", reason=exc.reason, api_attempts=exc.attempts)
+        if task["kind"] == "tool" and exc.reason == "unsupported_tool_calling":
+            result.update(status="Unsupported", reason="backend_tool_calling_unsupported")
+    except UnicodeEncodeError:
+        result.update(status="Failed", reason="invalid_model_output")
     except RecursionError:
         result.update(status="Failed", reason="invalid_model_output")
     except (ValueError, TypeError, KeyError) as exc:
@@ -209,5 +344,45 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
         result["tool_calls"] = calls
         if task["kind"] == "tool":
             result["tool_metrics"] = tool_metrics
-        result["metrics"]["task_completion_seconds"] = time.monotonic() - started
+        metrics = result["metrics"]
+        metrics["task_completion_seconds"] = time.monotonic() - started
+        metrics["sandbox_duration_seconds"] = sandbox_duration
+        responses = result["responses"]
+        metrics["api_duration_seconds"] = sum(item["duration_seconds"] for item in responses) + failed_duration
+        metrics["request_attempts"] = sum(item["attempts"] for item in responses) + failed_attempts
+        complete_usage = not request_failed and all(item["attempts"] == 1 for item in responses)
+        metrics["request_count"] = len(responses)
+        if request_failed:
+            metrics["request_count"] += 1
+        metrics["first_token_seconds"] = [item["first_token_seconds"] for item in responses]
+        metrics["first_content_seconds"] = [item["first_content_seconds"] for item in responses]
+        if request_failed:
+            metrics["first_token_seconds"].append(None)
+            metrics["first_content_seconds"].append(None)
+        for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+            values = [item["usage"][key] for item in responses]
+            metrics[key] = None
+            if values and all(value is not None for value in values) and complete_usage:
+                metrics[key] = sum(values)
+        metrics["client_tokens_per_second"] = None
+        generation_window = 0.0
+        valid_windows = bool(responses) and not request_failed
+        for item in responses:
+            first = item["first_token_seconds"]
+            duration = item["duration_seconds"]
+            if (not isinstance(first, (int, float)) or isinstance(first, bool)
+                    or not math.isfinite(first) or first < 0 or first >= duration):
+                valid_windows = False
+                break
+            generation_window += duration - first
+        if metrics["completion_tokens"] is not None and valid_windows:
+            try:
+                rate = metrics["completion_tokens"] / generation_window
+                if math.isfinite(rate):
+                    metrics["client_tokens_per_second"] = rate
+            except OverflowError:
+                pass
+        metrics["server_tokens_per_second"] = None
+        if len(responses) == 1 and complete_usage:
+            metrics["server_tokens_per_second"] = responses[0]["server_tokens_per_second"]
     return result

@@ -7,4 +7,3 @@ dist/
 .venv/
 results/
 out/
-models.toml

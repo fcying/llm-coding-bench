@@ -23,7 +23,7 @@ def transcript_request(transcript):
     messages.append({"role": "assistant", "content": json.dumps(transcript["finish"])})
     replies = iter(messages)
 
-    def request(base_url, key, payload, timeout, retries):
+    def request(base_url, key, payload, timeout, retries, **kwargs):
         message = next(replies)
         return {"response": {"choices": [{"message": message}]},
                 "raw_response": json.dumps(message), "duration_seconds": 0.1,

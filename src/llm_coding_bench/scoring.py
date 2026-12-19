@@ -4,7 +4,9 @@ import json
 from decimal import Decimal
 
 
-UNRESOLVED = {"Unsupported", "Infrastructure Error", "Skipped"}
+UNRESOLVED = {"Unsupported", "Infrastructure Error", "API Error", "Skipped"}
+MODEL_FAILURES = {"Failed", "Timeout", "Compile Error", "Compile Timeout", "Runtime Error",
+                  "Runtime Timeout", "Output Limit", "Truncated Response"}
 
 
 def _json_equal(left, right):
@@ -92,7 +94,7 @@ def summarize(results):
     total = len(results)
     passed = sum(item["status"] == "Passed" for item in results)
     unresolved = sum(item["status"] in UNRESOLVED for item in results)
-    if any(item["status"] not in UNRESOLVED | {"Passed", "Failed", "Timeout"}
+    if any(item["status"] not in UNRESOLVED | MODEL_FAILURES | {"Passed"}
            for item in results):
         raise ValueError("unknown task status")
     percent = None

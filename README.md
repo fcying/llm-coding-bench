@@ -1,54 +1,72 @@
 # llm-coding-bench
 
-An experimental benchmark for evaluating coding and native tool calling through an OpenAI-compatible Chat Completions API. Scores should not be treated as a validated public leaderboard.
+An experimental benchmark for evaluating coding and native tool-calling behavior through an OpenAI-compatible Chat Completions API. It evaluates the model in its current deployment configuration; it does not manage models or set sampling or other inference parameters.
 
-## Status and security
+## Requirements and setup
 
-The dataset defines 50 coding tasks across five languages and 10 tool tasks. The fixed smoke suite contains five language tasks (including a closed-set TypeScript review) and one multi-turn tool task. Review questions use closed candidate sets and do not measure unrestricted code review. Coding answers execute only through the experimental QEMU guest runner; there is no host execution fallback. **No guest image is distributed or prevalidated, and this isolation mechanism has not received an independent adversarial security audit.** Do not run untrusted code on a host containing valuable secrets. See [guest provisioning and limitations](environments/README.md) before use. Without a configured, independently trusted guest image, coding tasks produce `Infrastructure Error`, not a model failure.
-
-Reference and mutant programs in the repository are trusted development fixtures, not model output. The developer test suite executes these fixtures directly to check their expected behavior.
-
-## Requirements
-
-- Python 3.11+.
-- An OpenAI-compatible Chat Completions endpoint.
-- For coding evaluation: Linux/POSIX host, QEMU and qemu-img, and a separately built and approved guest image. The guest image's toolchains and trusted runner must match the documented protocol. Software virtualization is used.
-
-## Run the smoke suite
-
-Run from the repository root so the dataset and its vector paths are available:
+Use Linux with Docker or Windows with Docker Desktop configured for Linux containers, Python 3.11 or newer, and an OpenAI-compatible API. The benchmark itself uses the Python standard library; candidate language toolchains are supplied by the Docker image. From the repository root on Linux:
 
 ```sh
-python -m pip install -e .
-cp configs/models.example.toml models.toml
-# Edit models.toml; configure an approved guest image and its SHA-256.
-export BENCH_API_KEY='your-api-key'
-llm-coding-bench run --config models.toml --model local --suite smoke --output out/smoke.json
+export BENCH_MODEL='your-model-id'
+python run.py
 ```
 
-Use `--suite quick` or `--suite full` for the fixed larger sets. Filters select from the full dataset unless a suite is specified explicitly:
+On Windows PowerShell:
+
+```powershell
+$env:BENCH_MODEL = 'your-model-id'
+python run.py
+```
+
+`BENCH_MODEL` is required. `BENCH_BASE_URL` defaults to `http://127.0.0.1:8000/v1`; set it to use another local or remote endpoint. `BENCH_API_KEY` is optional; when empty or unset, no Authorization header is sent. Use HTTPS for remote endpoints and keep credentials out of commands and files shared with others.
+
+The root `config.toml` is tracked and optional at runtime. Environment variables are recommended, particularly for credentials. Python 3.11 or newer provides the standard-library `tomllib` parser; no extra dependency is needed. Its default fields are:
+
+```toml
+BENCH_MODEL = "$BENCH_MODEL"
+BENCH_BASE_URL = "$BENCH_BASE_URL"
+BENCH_API_KEY = "$BENCH_API_KEY"
+```
+
+Each exact placeholder shown above reads the corresponding environment variable. Other strings are used literally, including empty strings. A missing file or field falls back to the corresponding environment variable; the default URL and empty key apply when unset, while the model remains required. The configuration does not set inference parameters. Set credentials through `BENCH_API_KEY`; **do not commit a literal API key** in the tracked `config.toml`.
+
+## Runs
+
+The default run uses the full set of 60 tasks. The fixed smoke and quick suites contain 6 and 13 tasks respectively. Filters select tasks by language, category, difficulty, or task ID; repeat runs measure variation rather than selecting the best result. A label distinguishes deployments without changing the model ID sent to the API.
 
 ```sh
-llm-coding-bench run --config models.toml --model local --language go --output out/go.json
-llm-coding-bench run --config models.toml --model local --category review --repeat 3 --output out/review.json
-llm-coding-bench run --config models.toml --model local --task go-reverse-words --output out/task.json
-llm-coding-bench compare out/ --output out/comparison.md
+python run.py --suite smoke
+python run.py --suite quick
+python run.py --language go
+python run.py --category bugfix --repeat 3 --label quantized
+python run.py --difficulty hard
+python run.py --task go-reverse-words
+python run.py --resume results/existing-run.json
 ```
 
-`--resume` continues only the unstarted suffix of an existing result with identical dataset, task selection, model parameters, timeout, and image fingerprint. Completed failures and infrastructure errors are preserved; resume does not regenerate a completed answer. Comparisons separate mismatched datasets and evaluation conditions, and leave incomplete results unranked. Explicitly declaring an unsupported tool capability in the model configuration marks affected tasks `Unsupported`; an API error alone does not establish whether a model or backend supports the capability.
+Each new run creates uniquely named JSON and same-basename Markdown files directly in `results/`, without overwriting earlier runs. The JSON is saved atomically after each task. The Markdown report summarizes the current run's scores by language, category, and difficulty, performance metrics, and per-task results; it does not include raw responses. Replace `existing-run.json` above with the actual filename to resume an interrupted run; its identity and evaluation conditions must match. Historical results are read only when explicitly resuming. See `python run.py --help` for timeout and other execution options.
 
-For a local server requiring no authentication, use a nonempty placeholder environment value if appropriate. The key itself must not be placed in the config. API requests are sent to the configured endpoint; use HTTPS for remote endpoints. `models.toml` can contain private endpoint details and should not be committed.
+Results retain model answers, candidate code, execution diagnostics, and tool interactions for analysis. API credentials are not intended to be stored, but model responses and inputs can themselves contain sensitive data; review artifacts before sharing. The `results/` directory is ignored by Git.
 
-The command writes private JSON and a Markdown report. It retains raw API responses and candidate source for review; they can contain sensitive data. The key is redacted by exact string matching, which cannot detect transformed secrets. Inspect artifacts before sharing. Tests and reference solutions are published and are not contamination-resistant. Smoke scores cover only this small fixed suite.
+## Execution and security
 
-Each coding answer must be a plain complete source file. Only fixed guest commands are supported. The controller compares stdout against its private expected outputs; the guest receives only the current input, not expected values or other cases. API and sandbox failures are reported separately from model failures. No unsupported request parameters are silently removed. Transport retries are restricted to failures before response headers; a retry can still duplicate a request or charge.
+When candidate code first needs execution, the benchmark automatically builds a local Docker image from the project's build inputs if it is not already present in the local daemon, and reuses it on later runs. An existing image need not be downloaded or rebuilt. Review and tool-calling tasks do not need Docker. Image identity and toolchain versions matter when interpreting results: a pinned base-image digest and identical build inputs do **not** pin the Debian packages obtained from APT, so separate builds can differ.
 
-`Passed / selected tasks` is reported only when every selected task has a resolved outcome. `Unsupported`, `Skipped`, and `Infrastructure Error` remain in the denominator and make the score incomplete. Tool calls are tested separately from coding tasks. Non-streaming requests do not provide a first-token latency.
+Candidate code runs in disposable containers without host directory or Docker socket mounts, with network and resource restrictions. Expected outputs and scoring remain outside the container. Docker is a practical isolation boundary, **not** a virtual machine or an independently audited security guarantee. Do not run untrusted code on a host holding valuable secrets. Reference and mutant programs are trusted development fixtures; their execution tests use Docker and are enabled separately with `LCB_DOCKER_FULL=1`.
+
+## Interpreting results
+
+The dataset contains 50 coding and review tasks across Go, C, Python, Bash, and TypeScript, plus 10 tool-calling tasks. Review questions use closed candidate sets, not unrestricted code review. The tests and reference solutions are public and are not contamination-resistant. Smoke and filtered scores apply only to the selected tasks; the benchmark is not a general measure of programming ability.
+
+Model failures are distinguished from API, unsupported, skipped, and infrastructure outcomes. Unresolved outcomes make scores incomplete. Repeated runs report distribution statistics rather than a best-of-N score. API and execution timing are distinct; token usage, reasoning usage, and derived speeds depend on what the API actually supplies and may be unavailable. Client-observed streaming latency is not necessarily server-side decoding speed. Server-side inference settings can affect both scores and timings.
 
 ## Development
 
+On Linux:
+
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests
+PYTHONPATH=src LCB_DOCKER_INTEGRATION=1 python -m unittest discover -s tests -p test_sandbox_integration.py
 ```
 
-A trusted guest image must be independently provisioned and evaluated. The dataset and execution boundary are experimental; published scores require independent task review, reference and mutant validation, and a security audit. No external dataset is included in the scores.
+The Docker integration tests need a running daemon and network access for the first image build. No real model scores are included or implied.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-coding-bench"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reproducible coding and tool-calling model evaluation"
 requires-python = ">=3.11"
 dependencies = []

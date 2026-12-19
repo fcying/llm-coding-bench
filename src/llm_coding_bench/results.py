@@ -1,4 +1,4 @@
-"""Dataset fingerprints and durable benchmark result files."""
+"""Dataset fingerprints, transparent scores, and atomic JSON results."""
 
 import hashlib
 import json
@@ -11,7 +11,7 @@ from .scoring import UNRESOLVED, review_metrics, summarize
 
 
 def dataset_hash(directory):
-    """Hash names and bytes, including test and scoring assets, in sorted order."""
+    """Hash sorted relative paths and file contents, including grading assets."""
     root = Path(directory)
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
@@ -20,23 +20,43 @@ def dataset_hash(directory):
         if not path.is_file():
             continue
         name = path.relative_to(root).as_posix().encode("utf-8")
-        content = path.read_bytes()
         digest.update(len(name).to_bytes(8, "big"))
         digest.update(name)
-        digest.update(len(content).to_bytes(8, "big"))
-        digest.update(content)
+        digest.update(path.stat().st_size.to_bytes(8, "big"))
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
     return "sha256:" + digest.hexdigest()
 
 
 def write_json(path, data):
-    """Atomically replace a private JSON result file."""
+    """Atomically replace a private result file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=".result-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            json.dump(data, handle, ensure_ascii=True, indent=2, allow_nan=False)
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def write_text(path, text):
+    """Atomically replace a private UTF-8 report."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".report-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -53,7 +73,7 @@ def score_groups(tasks):
 
 
 def score_details(tasks, repeat):
-    """Report independent breakdowns and per-repeat scores, never best-of-N."""
+    """Report independent breakdowns and per-repeat statistics."""
     breakdowns = {}
     for field in ("language", "category", "difficulty"):
         names = sorted({item[field] for item in tasks if field in item})
@@ -96,79 +116,98 @@ def score_details(tasks, repeat):
             "repeats": {"per_round": rounds, "statistics": aggregates, "per_task": by_task}}
 
 
-def compare_results(results):
-    """Rank only complete runs with identical dataset and evaluation conditions."""
-    groups = {}
-    for result in results:
-        dataset = result["dataset"]
-        model = result["model"]
-        repeat = result.get("repeat", 1)
-        tasks = result["tasks"]
-        expected = {(task_id, index) for index in range(repeat) for task_id in dataset["task_ids"]}
-        observed = [(task["id"], task.get("repeat_index", 0)) for task in tasks]
-        if len(observed) != len(expected) or set(observed) != expected:
-            raise ValueError("result does not cover its declared task set")
-        key = json.dumps({"benchmark_version": result["benchmark_version"], "dataset": dataset["sha256"],
-                          "task_ids": dataset["task_ids"], "repeat": repeat,
-                          "prompt": result["system_prompt"], "environment": result["environment"],
-                          "parameters": model["requested_parameters"],
-                          "declared_capabilities": model.get("declared_capabilities", {}),
-                          "request_timeout": model.get("request_timeout"),
-                          "transport_retries": model.get("transport_retries")}, sort_keys=True)
-        groups.setdefault(key, []).append((result, score_groups(tasks)))
-    lines = ["# Benchmark comparison", "", "Only runs in the same group have matching evaluation conditions."]
-    for number, (key, entries) in enumerate(sorted(groups.items()), 1):
-        identity = json.loads(key)
-        lines.extend(["", f"## Group {number}", "", f"Dataset: `{identity['dataset']}`; "
-                      f"tasks: {len(identity['task_ids'])}; repeats: {identity['repeat']}.", "",
-                      "| Model | Coding | Tool calling | Overall |", "| --- | ---: | ---: | ---: |"])
-        entries.sort(key=lambda pair: (pair[1]["overall"]["percent"] is None,
-                                      -(pair[1]["overall"]["percent"] or 0)))
-        for result, scores in entries:
-            model_id = str(result["model"]["id"]).replace("|", "\\|").replace("\n", " ")
-            values = []
-            for group in ("coding", "tool_calling", "overall"):
-                score = scores[group]
-                if score["percent"] is None:
-                    values.append(f"Incomplete ({score['passed']}/{score['total']})")
-                else:
-                    values.append(f"{score['percent']:.2f}%")
-            lines.append(f"| {model_id} | {' | '.join(values)} |")
-    lines.append("")
-    return "\n".join(lines)
+def performance_totals(tasks):
+    """Sum only available measured usage; missing usage remains unknown."""
+    metrics = [item.get("metrics", {}) for item in tasks]
+    requested = [item for item in metrics if item.get("request_attempts", 0)]
+    totals = {"request_attempts": sum(item.get("request_attempts", 0) or 0 for item in metrics),
+              "request_count": sum(item.get("request_count", 0) or 0 for item in metrics),
+              "tool_calls": sum(item.get("tool_metrics", {}).get("calls", len(item.get("tool_calls", [])))
+                                for item in tasks)}
+    for field in ("api_duration_seconds", "sandbox_duration_seconds"):
+        values = [item.get(field) for item in metrics if item.get(field) is not None]
+        totals[field] = sum(values) if values else None
+    for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+        values = [item.get(field) for item in requested]
+        if values and all(value is not None for value in values):
+            totals[field] = sum(values)
+        else:
+            totals[field] = None
+    for field in ("first_token_seconds", "first_content_seconds"):
+        values = [value for item in metrics for value in item.get(field, []) if value is not None]
+        totals[field + "_observed"] = len(values)
+        if values:
+            totals["mean_" + field] = statistics.fmean(values)
+        else:
+            totals["mean_" + field] = None
+    for field in ("client_tokens_per_second", "server_tokens_per_second"):
+        values = [item[field] for item in metrics if item.get(field) is not None]
+        totals[field + "_observed"] = len(values)
+        if values:
+            totals["mean_" + field] = statistics.fmean(values)
+        else:
+            totals["mean_" + field] = None
+    for field in ("compile_duration_seconds", "execution_duration_seconds"):
+        values = [item.get("execution", {}).get(field) for item in tasks]
+        values = [value for value in values if value is not None]
+        if values:
+            totals[field] = sum(values)
+        else:
+            totals[field] = None
+    return totals
+
+
+def _cell(value):
+    if value is None:
+        return "N/A"
+    return str(value).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+
+
+def _score_text(score):
+    percent = score["percent"]
+    if percent is None:
+        return f"N/A ({score['passed']}/{score['total']}; unresolved {score['unresolved']})"
+    return f"{percent:.2f}% ({score['passed']}/{score['total']})"
+
+
+def _number(value):
+    if value is None:
+        return "N/A"
+    if isinstance(value, float):
+        return f"{value:.3f}"
+    return str(value)
 
 
 def report(result):
-    lines = ["# Benchmark result", "", f"Dataset: `{result['dataset']['sha256']}`",
-             f"Model: `{result['model']['id']}`", "", "| Group | Passed | Total | Unresolved | Score |",
-             "| --- | ---: | ---: | ---: | ---: |"]
-    for name, score in result["scores"].items():
-        value = "Incomplete" if score["percent"] is None else f"{score['percent']:.2f}%"
-        lines.append(f"| {name} | {score['passed']} | {score['total']} | {score['unresolved']} | {value} |")
-    details = result.get("details")
-    if details:
-        for dimension, groups in details["breakdowns"].items():
-            lines.extend(["", f"## {dimension.title()}", "", "| Group | Passed | Total | Unresolved | Score |",
-                          "| --- | ---: | ---: | ---: | ---: |"])
-            for name, score in groups.items():
-                value = "Incomplete" if score["percent"] is None else f"{score['percent']:.2f}%"
-                lines.append(f"| {name} | {score['passed']} | {score['total']} | {score['unresolved']} | {value} |")
-        review = details["review"]
-        lines.extend(["", "## Review", "", f"TP: {review['tp']}; FP: {review['fp']}; FN: {review['fn']}; "
-                      f"precision: {review['precision']}; recall: {review['recall']}; F1: {review['f1']}; "
-                      f"evaluated: {review['evaluated']}/{review['total']}."])
-        tool = details["tool_calling"]
-        lines.extend(["", "## Tool calls", "", f"Calls: {tool['calls']}; invalid: {tool['invalid_calls']}; "
-                      f"repeated: {tool['repeated_calls']}; completed: {tool['completed_tasks']}/{tool['total']}; "
-                      f"selection rate: {tool['selection_rate']}; argument rate: {tool['argument_rate']}; "
-                      f"call success rate: {tool['call_success_rate']}."])
-        if result.get("repeat", 1) > 1:
-            lines.extend(["", "## Repeat statistics", "", "| Group | Mean | Stddev | Min | Max |",
-                          "| --- | ---: | ---: | ---: | ---: |"])
-            for group, stats in details["repeats"]["statistics"].items():
-                if stats is None:
-                    lines.append(f"| {group} | Incomplete | - | - | - |")
-                else:
-                    lines.append(f"| {group} | {stats['mean']:.2f} | {stats['stddev']:.2f} | {stats['min']:.2f} | {stats['max']:.2f} |")
-    lines.extend(["", "Scores apply only to the selected tasks, not the full benchmark.", ""])
+    """Summarize this run without embedding responses or comparing runs."""
+    lines = ["# Benchmark result", "", f"Model: `{_cell(result['model']['id'])}`",
+             f"Dataset: `{_cell(result['dataset']['sha256'])}`"]
+    if result.get("label"):
+        lines.append(f"Label: `{_cell(result['label'])}`")
+    lines.extend(["", "## Scores", "", "| Group | Score |", "| --- | ---: |"])
+    for group, value in result["scores"].items():
+        lines.append(f"| {_cell(group)} | {_score_text(value)} |")
+    details = result.get("details", {})
+    for field, groups in details.get("breakdowns", {}).items():
+        lines.extend(["", f"## {field.title()}", "", "| Group | Score |", "| --- | ---: |"])
+        for name, value in groups.items():
+            lines.append(f"| {_cell(name)} | {_score_text(value)} |")
+    totals = result.get("performance", {})
+    lines.extend(["", "## Performance", "", "| Metric | Value |", "| --- | ---: |"])
+    for key in ("suite_duration_seconds", "api_duration_seconds", "sandbox_duration_seconds", "compile_duration_seconds",
+                "execution_duration_seconds", "request_count", "request_attempts", "mean_first_token_seconds",
+                "first_token_seconds_observed", "mean_first_content_seconds", "first_content_seconds_observed",
+                "prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens", "tool_calls",
+                "mean_client_tokens_per_second", "client_tokens_per_second_observed", "mean_server_tokens_per_second",
+                "server_tokens_per_second_observed"):
+        lines.append(f"| {key} | {_number(totals.get(key))} |")
+    lines.extend(["", "## Tasks", "", "| Task | Repeat | Status | Reason | Duration (s) | Client tokens/s |",
+                  "| --- | ---: | --- | --- | ---: | ---: |"])
+    for task in result["tasks"]:
+        metrics = task.get("metrics", {})
+        lines.append(f"| {_cell(task['id'])} | {task.get('repeat_index', 0) + 1} | "
+                     f"{_cell(task['status'])} | {_cell(task.get('reason'))} | "
+                     f"{_number(metrics.get('task_completion_seconds'))} | "
+                     f"{_number(metrics.get('client_tokens_per_second'))} |")
+    lines.extend(["", "Client throughput includes network and protocol overhead.", ""])
     return "\n".join(lines)

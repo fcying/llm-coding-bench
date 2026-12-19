@@ -1,57 +1,153 @@
-"""OpenAI-compatible chat completions over the standard library HTTP stack."""
+"""OpenAI-compatible chat completions using the standard library."""
 
 from __future__ import annotations
 
 import http.client
 import json
 import socket
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_LINE_BYTES = 1024 * 1024
+_DNS_LOCK = threading.Lock()
+_DNS_SLOTS = threading.BoundedSemaphore(8)
+_DNS_INFLIGHT: dict[tuple[str, int], dict[str, Any]] = {}
+
+
+def _resolve(host: str, port: int, deadline: float):
+    key = (host, port)
+    with _DNS_LOCK:
+        entry = _DNS_INFLIGHT.get(key)
+    if entry is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not _DNS_SLOTS.acquire(timeout=remaining):
+            raise TimeoutError("DNS resolution timed out")
+        with _DNS_LOCK:
+            entry = _DNS_INFLIGHT.get(key)
+            if entry is None:
+                entry = {"event": threading.Event()}
+                _DNS_INFLIGHT[key] = entry
+                start = True
+            else:
+                start = False
+        if start:
+            def resolve():
+                try:
+                    entry["addresses"] = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+                except (OSError, UnicodeError, ValueError):
+                    entry["error"] = OSError("DNS resolution failed")
+                finally:
+                    with _DNS_LOCK:
+                        _DNS_INFLIGHT.pop(key, None)
+                        entry["event"].set()
+                    _DNS_SLOTS.release()
+
+            threading.Thread(target=resolve, daemon=True).start()
+        else:
+            _DNS_SLOTS.release()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not entry["event"].wait(remaining):
+        raise TimeoutError("DNS resolution timed out")
+    if "error" in entry:
+        raise entry["error"]
+    return entry["addresses"]
+
+
+def _connect_resolved(address, timeout, source_address, deadline):
+    host, port = address
+    addresses = _resolve(host, port, deadline)
+    last_error = None
+    for family, kind, proto, _, sockaddr in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Connection timed out")
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(remaining)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Connection timed out")
+            sock.settimeout(remaining)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            if sock is not None:
+                sock.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("DNS resolution returned no addresses")
 
 
 class APIError(Exception):
-    """A request or response failure; ``attempts`` counts network attempts."""
+    """A sanitized request failure and the number of network attempts."""
 
-    def __init__(self, message: str, attempts: int = 0):
+    def __init__(self, message: str, attempts: int = 0, reason: str = "invalid_response"):
         super().__init__(f"{message} (attempts: {attempts})")
         self.attempts = attempts
+        self.reason = reason
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def _http_error_reason(response) -> str:
+    if not 400 <= response.status < 500:
+        return "http_error"
+    body = bytearray()
+    try:
+        while len(body) <= 65536:
+            part = response.read1(min(8192, 65537 - len(body)))
+            if not part:
+                break
+            body.extend(part)
+    except (OSError, http.client.HTTPException):
+        return "http_error"
+    if len(body) > 65536:
+        return "http_error"
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeError):
+        return "http_error"
+    if not isinstance(data, dict):
+        return "http_error"
+    error = data.get("error")
+    if not isinstance(error, dict):
+        return "http_error"
+    code = error.get("code")
+    if code == "tool_calls_not_supported":
+        return "unsupported_tool_calling"
+    if code == "unsupported_feature" and error.get("param") == "tools":
+        return "unsupported_tool_calling"
+    return "http_error"
 
 
 def _decode_json(data: str, attempts: int) -> dict[str, Any]:
     try:
         result = json.loads(data)
-    except (ValueError, UnicodeError) as exc:
-        raise APIError("Invalid JSON in API response", attempts) from exc
+    except (ValueError, UnicodeError):
+        raise APIError("Invalid JSON in API response", attempts) from None
     if not isinstance(result, dict):
         raise APIError("API response must be a JSON object", attempts)
     if "error" in result:
-        # Server-supplied text can contain request credentials; do not echo it.
-        raise APIError("API returned an error object", attempts)
+        raise APIError("API returned an error object", attempts, "model_error")
     return result
 
 
-def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -> bool:
-    """Merge a streaming chunk and report whether it contains generated content."""
+def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -> tuple[bool, bool]:
     for key, value in chunk.items():
         if key not in ("choices", "usage", "object"):
             result[key] = value
-    if "usage" in chunk and chunk["usage"] is not None:
+    if chunk.get("usage") is not None:
         result["usage"] = chunk["usage"]
     choices = chunk.get("choices", [])
     if not isinstance(choices, list):
         raise APIError("Invalid choices in streaming response", attempts)
-    has_content = False
+    generated = False
+    visible = False
     for choice in choices:
         if not isinstance(choice, dict) or not isinstance(choice.get("index"), int) or choice["index"] < 0:
             raise APIError("Invalid choice in streaming response", attempts)
@@ -62,7 +158,7 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
             result["choices"].append(existing)
         if choice.get("finish_reason") is not None:
             existing["finish_reason"] = choice["finish_reason"]
-        if "logprobs" in choice and choice["logprobs"] is not None:
+        if choice.get("logprobs") is not None:
             existing["logprobs"] = choice["logprobs"]
         delta = choice.get("delta", {})
         if not isinstance(delta, dict):
@@ -70,17 +166,20 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
         message = existing["message"]
         if delta.get("role") is not None:
             message["role"] = delta["role"]
-        for field in ("content", "refusal"):
+        for field in ("content", "refusal", "reasoning_content", "reasoning"):
             part = delta.get(field)
             if part is not None:
                 if not isinstance(part, str):
                     raise APIError("Invalid text delta in streaming response", attempts)
                 message[field] = (message.get(field) or "") + part
-                has_content |= bool(part)
-        tool_calls = delta.get("tool_calls", [])
-        if not isinstance(tool_calls, list):
+                if part:
+                    generated = True
+                    if field in ("content", "refusal"):
+                        visible = True
+        tools = delta.get("tool_calls", [])
+        if not isinstance(tools, list):
             raise APIError("Invalid tool calls in streaming response", attempts)
-        for tool in tool_calls:
+        for tool in tools:
             if not isinstance(tool, dict) or not isinstance(tool.get("index"), int) or tool["index"] < 0:
                 raise APIError("Invalid tool call in streaming response", attempts)
             calls = message.setdefault("tool_calls", [])
@@ -89,149 +188,324 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
                 current = {"index": tool["index"]}
                 calls.append(current)
             for field in ("id", "type"):
-                if field in tool and tool[field] is not None:
+                if tool.get(field) is not None:
                     if not isinstance(tool[field], str):
                         raise APIError("Invalid tool call field in streaming response", attempts)
-                    current[field] = (current.get(field) or "") + tool[field] if field == "id" else tool[field]
-                    has_content |= bool(tool[field])
+                    if field == "id":
+                        current[field] = current.get(field, "") + tool[field]
+                    else:
+                        current[field] = tool[field]
             if "function" in tool:
                 function = tool["function"]
                 if not isinstance(function, dict):
                     raise APIError("Invalid function delta in streaming response", attempts)
                 target = current.setdefault("function", {})
                 for field in ("name", "arguments"):
-                    if function.get(field) is not None:
-                        if not isinstance(function[field], str):
+                    part = function.get(field)
+                    if part is not None:
+                        if not isinstance(part, str):
                             raise APIError("Invalid function field in streaming response", attempts)
-                        target[field] = target.get(field, "") + function[field]
-                        has_content |= bool(function[field])
-    return has_content
+                        target[field] = target.get(field, "") + part
+                        if part:
+                            generated = True
+    return generated, visible
 
 
-def _read_stream(response, started: float, attempts: int) -> tuple[dict[str, Any], str, float | None]:
+def _read_response(response, started: float, attempts: int, stream: bool):
     raw = bytearray()
+    pending = bytearray()
     event: list[str] = []
     result: dict[str, Any] = {"object": "chat.completion", "choices": []}
-    first = None
+    first_token = None
+    first_content = None
     done = False
 
-    def process_event() -> bool:
-        nonlocal first
-        if not event:
-            return False
-        data = "\n".join(event)
-        event.clear()
-        if data == "[DONE]":
-            return True
-        chunk = _decode_json(data, attempts)
-        if _merge_chunk(result, chunk, attempts) and first is None:
-            first = time.monotonic() - started
-        return False
-
-    while True:
-        line = response.readline(_MAX_LINE_BYTES + 1)
-        if not line:
-            break
-        if len(line) > _MAX_LINE_BYTES:
-            raise APIError("Streaming response line exceeds size limit", attempts)
-        raw.extend(line)
-        if len(raw) > _MAX_RESPONSE_BYTES:
-            raise APIError("API response exceeds size limit", attempts)
+    def process_line(line: bytes) -> bool:
+        nonlocal first_token, first_content
         try:
             text = line.decode("utf-8").rstrip("\r\n")
-        except UnicodeDecodeError as exc:
-            raise APIError("API response is not UTF-8", attempts) from exc
+        except UnicodeDecodeError:
+            raise APIError("API response is not UTF-8", attempts) from None
         if not text:
-            if process_event():
-                done = True
-                break
+            if not event:
+                return False
+            data = "\n".join(event)
+            event.clear()
+            if data == "[DONE]":
+                return True
+            chunk = _decode_json(data, attempts)
+            generated, visible = _merge_chunk(result, chunk, attempts)
+            now = time.monotonic() - started
+            if generated and first_token is None:
+                first_token = now
+            if visible and first_content is None:
+                first_content = now
         elif text.startswith("data:"):
             value = text[5:]
-            event.append(value[1:] if value.startswith(" ") else value)
+            if value.startswith(" "):
+                value = value[1:]
+            event.append(value)
         elif text == "data":
             event.append("")
-    if not done:
-        done = process_event()
-    if not done:
-        raise APIError("Streaming response ended before [DONE]", attempts)
-    result["choices"].sort(key=lambda item: item["index"])
-    for choice in result["choices"]:
-        calls = choice["message"].get("tool_calls", [])
-        calls.sort(key=lambda item: item["index"])
-        for call in calls:
-            del call["index"]
-    return result, raw.decode("utf-8"), first
+        return False
+
+    while not done:
+        data = response.read1(8192)
+        if not data:
+            break
+        raw.extend(data)
+        if len(raw) > _MAX_RESPONSE_BYTES:
+            raise APIError("API response exceeds size limit", attempts)
+        if not stream:
+            continue
+        pending.extend(data)
+        while b"\n" in pending:
+            pos = pending.index(b"\n") + 1
+            if pos > _MAX_LINE_BYTES:
+                raise APIError("Streaming response line exceeds size limit", attempts)
+            line = bytes(pending[:pos])
+            del pending[:pos]
+            if process_line(line):
+                done = True
+                break
+        if len(pending) > _MAX_LINE_BYTES:
+            raise APIError("Streaming response line exceeds size limit", attempts)
+    if stream:
+        if not done and pending:
+            done = process_line(bytes(pending))
+        if not done:
+            done = process_line(b"")
+        if not done:
+            raise APIError("Streaming response ended before [DONE]", attempts)
+        result["choices"].sort(key=lambda item: item["index"])
+        for choice in result["choices"]:
+            calls = choice["message"].get("tool_calls", [])
+            calls.sort(key=lambda item: item["index"])
+            for call in calls:
+                del call["index"]
+    try:
+        raw_text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise APIError("API response is not UTF-8", attempts) from None
+    if not stream:
+        result = _decode_json(raw_text, attempts)
+    return result, raw_text, first_token, first_content
 
 
-def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float, retries: int = 2) -> dict[str, Any]:
-    """Send a chat completion request. Retries apply only before response headers.
+def _redact_text(value: str, secret: str) -> str:
+    marker = "\n"
+    for candidate in "*#~!@%^&+=:;,.?_-":
+        if candidate not in secret:
+            marker = candidate
+            break
+    return value.replace(secret, marker)
 
-    ``base_url`` is an API root (typically ending in /v1), or the complete
-    /chat/completions URL. Streaming is selected by payload["stream"]. Response
-    bodies and SSE lines are capped at 16 MiB and 1 MiB respectively.
-    """
-    if not isinstance(base_url, str):
-        raise APIError("base_url must be an HTTP(S) URL")
+
+def _redact(value: Any, secret: str) -> Any:
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return _redact_text(value, secret)
+    if isinstance(value, list):
+        return [_redact(item, secret) for item in value]
+    if isinstance(value, dict):
+        return {_redact(key, secret): _redact(item, secret) for key, item in value.items()}
+    return value
+
+
+def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bool):
+    if not secret:
+        return raw, False
+    if _redact(result, secret) != result:
+        return None, True
+    if not stream:
+        safe = _redact(json.loads(raw), secret)
+        original = json.loads(raw)
+        if safe != original:
+            return json.dumps(safe, ensure_ascii=False), True
+        sanitized = _redact_text(raw, secret)
+        return sanitized, sanitized != raw
+
+    output = []
+    lines = []
+    fragments = {}
+    changed = False
+    unsafe = False
+
+    def collect(value, path):
+        if isinstance(value, str):
+            fragments.setdefault(path, []).append(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                collect(item, path + (key,))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                collect(item, path + (index,))
+
+    def flush_event():
+        nonlocal changed, unsafe
+        data = []
+        for line in lines:
+            text = line.rstrip("\r\n")
+            if text.startswith("data:"):
+                value = text[5:]
+                if value.startswith(" "):
+                    value = value[1:]
+                data.append(value)
+            elif text == "data":
+                data.append("")
+        original = "\n".join(data)
+        replacement = None
+        if data and original != "[DONE]":
+            try:
+                decoded = json.loads(original)
+            except (ValueError, UnicodeError):
+                unsafe = True
+                lines.clear()
+                return
+            safe = _redact(decoded, secret)
+            collect(safe, ())
+            if safe != decoded:
+                replacement = json.dumps(safe, ensure_ascii=False)
+                changed = True
+        for line in lines:
+            text = line.rstrip("\r\n")
+            if replacement is not None and (text.startswith("data:") or text == "data"):
+                if replacement:
+                    output.append("data: " + replacement + "\n")
+                    replacement = ""
+                continue
+            sanitized = _redact_text(line, secret)
+            if sanitized != line:
+                changed = True
+            output.append(sanitized)
+        lines.clear()
+
+    for line in raw.splitlines(keepends=True):
+        if not line.rstrip("\r\n"):
+            flush_event()
+            output.append(line)
+        else:
+            lines.append(line)
+    if lines:
+        flush_event()
+    if unsafe:
+        return None, True
+    for parts in fragments.values():
+        if secret in "".join(parts):
+            return None, True
+    sanitized = "".join(output)
+    if secret in sanitized:
+        return None, True
+    return sanitized, changed
+
+
+def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float, retries: int = 2, *, connect_timeout: float = 10, read_timeout: float = 30) -> dict[str, Any]:
+    """Send the supplied payload, retrying only transport failures before headers."""
     try:
         parsed = urllib.parse.urlsplit(base_url)
         hostname = parsed.hostname
-        _ = parsed.port  # Validate the optional port.
-    except ValueError:
-        raise APIError("base_url must be a valid HTTP(S) URL") from None
+        port = parsed.port
+    except (ValueError, TypeError, AttributeError):
+        raise APIError("base_url must be a valid HTTP(S) URL", reason="validation") from None
     if parsed.scheme not in ("http", "https") or not hostname or parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise APIError("base_url must be an HTTP(S) URL without credentials, query, or fragment")
+        raise APIError("base_url must be an HTTP(S) URL without credentials, query, or fragment", reason="validation")
     if not isinstance(api_key, str) or "\n" in api_key or "\r" in api_key:
-        raise APIError("api_key must be a valid header value")
+        raise APIError("api_key must be a valid header value", reason="validation")
     try:
         api_key.encode("latin-1")
     except UnicodeEncodeError:
-        raise APIError("api_key must be a valid header value") from None
+        raise APIError("api_key must be a valid header value", reason="validation") from None
     if not isinstance(payload, dict):
-        raise APIError("payload must be a dictionary")
-    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout < float("inf"):
-        raise APIError("timeout must be a positive finite number")
+        raise APIError("payload must be a dictionary", reason="validation")
+    for name, value in (("timeout", timeout), ("connect_timeout", connect_timeout), ("read_timeout", read_timeout)):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value < float("inf"):
+            raise APIError(f"{name} must be a positive finite number", reason="validation")
     if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0:
-        raise APIError("retries must be a non-negative integer")
+        raise APIError("retries must be a non-negative integer", reason="validation")
     try:
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError) as exc:
-        raise APIError("payload must be JSON serializable") from exc
-    url = base_url.rstrip("/")
-    if not url.endswith("/chat/completions"):
-        url += "/chat/completions"
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if payload.get("stream") else "application/json"}
+    except (TypeError, ValueError, UnicodeError):
+        raise APIError("payload must be JSON serializable", reason="validation") from None
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path += "/chat/completions"
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if payload.get("stream"):
+        headers["Accept"] = "text/event-stream"
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    opener = urllib.request.build_opener(_NoRedirect())
     started = time.monotonic()
+    deadline = started + timeout
     for attempt in range(1, retries + 2):
-        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise APIError("Total request timeout", attempt - 1, "total_timeout")
+        cls = http.client.HTTPConnection
+        if parsed.scheme == "https":
+            cls = http.client.HTTPSConnection
+        conn = cls(hostname, port, timeout=min(connect_timeout, remaining))
+        connect_deadline = min(deadline, time.monotonic() + connect_timeout)
+
+        def create_connection(address, socket_timeout, source_address):
+            return _connect_resolved(address, socket_timeout, source_address, connect_deadline)
+
+        conn._create_connection = create_connection
+        timer = None
+        phase = "connect"
         try:
-            response = opener.open(request, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise APIError(f"HTTP error {exc.code}", attempt) from None
-        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            if attempt <= retries:
-                continue
-            raise APIError(f"Transport error ({type(exc).__name__})", attempt) from None
-        try:
+            conn.connect()
+            sock = conn.sock
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise APIError("Total request timeout", attempt, "total_timeout")
+            sock.settimeout(min(read_timeout, remaining))
+            expired = threading.Event()
+
+            def stop_request():
+                expired.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            timer = threading.Timer(remaining, stop_request)
+            timer.daemon = True
+            timer.start()
+            phase = "headers"
+            conn.request("POST", path, body=body, headers=headers)
+            response = conn.getresponse()
+            phase = "response"
+            if response.status < 200 or response.status >= 300:
+                with response:
+                    reason = _http_error_reason(response)
+                raise APIError(f"HTTP error {response.status}", attempt, reason)
             with response:
-                if payload.get("stream"):
-                    result, raw, first = _read_stream(response, started, attempt)
-                else:
-                    data = response.read(_MAX_RESPONSE_BYTES + 1)
-                    if len(data) > _MAX_RESPONSE_BYTES:
-                        raise APIError("API response exceeds size limit", attempt)
-                    try:
-                        raw = data.decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        raise APIError("API response is not UTF-8", attempt) from exc
-                    result = _decode_json(raw, attempt)
-                    # A buffered response cannot reveal when its first token arrived.
-                    first = None
+                result, raw, first_token, first_content = _read_response(response, started, attempt, bool(payload.get("stream")))
+            if expired.is_set() or time.monotonic() >= deadline:
+                raise APIError("Total request timeout", attempt, "total_timeout")
+            safe_raw, raw_redacted = _safe_raw_response(raw, result, api_key, bool(payload.get("stream")))
+            return {"response": result, "raw_response": safe_raw, "raw_response_redacted": raw_redacted,
+                    "duration_seconds": time.monotonic() - started, "first_token_seconds": first_token,
+                    "first_content_seconds": first_content, "attempts": attempt}
+        except APIError:
+            if time.monotonic() >= deadline or (timer is not None and expired.is_set()):
+                raise APIError("Total request timeout", attempt, "total_timeout") from None
+            raise
         except (OSError, http.client.HTTPException) as exc:
-            raise APIError(f"Transport error while reading response ({type(exc).__name__})", attempt) from None
-        return {"response": result, "duration_seconds": time.monotonic() - started,
-                "first_content_seconds": first, "attempts": attempt, "raw_response": raw}
+            if time.monotonic() >= deadline or (timer is not None and expired.is_set()):
+                raise APIError("Total request timeout", attempt, "total_timeout") from None
+            reason = "transport_error"
+            if isinstance(exc, (TimeoutError, socket.timeout)):
+                if phase == "connect":
+                    reason = "connect_timeout"
+                else:
+                    reason = "read_timeout"
+            if phase != "response" and attempt <= retries:
+                continue
+            raise APIError("API transport failure", attempt, reason) from None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            conn.close()
     raise AssertionError("unreachable")

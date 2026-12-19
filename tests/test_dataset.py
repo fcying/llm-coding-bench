@@ -1,11 +1,13 @@
-"""Validate the published dataset and execute only its trusted reference artifacts."""
+"""Validate the dataset; exercise its fixtures only in Docker."""
 
 import json
-import shutil
-import subprocess
-import tempfile
+import os
 import unittest
 from pathlib import Path
+
+from llm_coding_bench.cli import load_dataset
+from llm_coding_bench.sandbox import ensure_image, run_candidate
+from llm_coding_bench.scoring import output_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "benchmarks" / "manifest.json"
@@ -76,41 +78,36 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(tool["scoring"]["method"], "exact_sequence_and_finish")
         self.assertEqual(set(tool["finish"]), {"sku", "in_stock", "shipping_cents"})
 
-    def test_trusted_references_and_mutants(self):
-        # These are repository-authored programs, not model-generated submissions.
-        for task in self.tasks:
+    @unittest.skipUnless(os.environ.get("LCB_DOCKER_FULL") == "1", "Full Docker fixture validation is opt-in")
+    def test_all_references_and_mutants_in_docker(self):
+        _, tasks = load_dataset(ROOT / "benchmarks")
+        image = ensure_image()
+        for task in tasks:
             if task["kind"] != "coding":
                 continue
             with self.subTest(task=task["id"]):
-                commands = [task["run"]]
-                if task["compile"]:
-                    commands.append(task["compile"])
-                missing = [argv[0] for argv in commands
-                           if not argv[0].startswith("{") and not shutil.which(argv[0])]
-                if missing:
-                    self.skipTest("missing toolchain: " + ", ".join(missing))
+                print("Docker fixture:", task["id"], flush=True)
                 cases = load_json(ROOT / task["vectors"])["cases"]
-                with tempfile.TemporaryDirectory() as tmp:
-                    for role in ("reference", "mutant"):
-                        substitutions = {"source": str(ROOT / task[role]),
-                                         "artifact": str(Path(tmp) / role), "workspace": tmp}
-                        def expand(argv):
-                            return [part.format(**substitutions) for part in argv]
-                        if task["compile"]:
-                            compiled = subprocess.run(expand(task["compile"]), cwd=tmp,
-                                                      capture_output=True, timeout=60)
-                            self.assertEqual(compiled.returncode, 0, compiled.stderr.decode(errors="replace"))
-                        matches = []
-                        for case in cases:
-                            result = subprocess.run(expand(task["run"]), cwd=tmp,
-                                                    input=case["input"].encode(), capture_output=True,
-                                                    timeout=task["limits"]["time_seconds"])
-                            matches.append(result.returncode == 0 and
-                                           result.stdout == case["expected"].encode())
-                        if role == "reference":
-                            self.assertTrue(all(matches), task["id"] + " reference fails vectors")
-                        else:
-                            self.assertFalse(all(matches), task["id"] + " mutant survives vectors")
+                options = {"image_id": image["image_id"], "memory_mib": task["limits"]["memory_mb"],
+                           "case_timeout_seconds": task["limits"]["time_seconds"]}
+                source = (ROOT / task["reference"]).read_text(encoding="utf-8")
+                reference = run_candidate(source, task["language"].lower(),
+                                          [case["input"] for case in cases], **options)
+                self.assertEqual(reference.status, "ok", str(reference))
+                self.assertEqual(len(reference.cases), len(cases))
+                for actual, expected in zip(reference.cases, cases):
+                    self.assertTrue(output_matches(actual.stdout, expected["expected"], task.get("comparison", "exact")), task["id"])
+                source = (ROOT / task["mutant"]).read_text(encoding="utf-8")
+                caught = False
+                for case in sorted(cases, key=lambda item: not bool(item["input"])):
+                    mutant = run_candidate(source, task["language"].lower(), [case["input"]], **options)
+                    self.assertNotIn(mutant.status, {"sandbox_error", "compile_error", "compile_timeout"}, str(mutant))
+                    caught = mutant.status != "ok" or len(mutant.cases) != 1
+                    if not caught:
+                        caught = not output_matches(mutant.cases[0].stdout, case["expected"], task.get("comparison", "exact"))
+                    if caught:
+                        break
+                self.assertTrue(caught, task["id"] + " mutant survives all vectors")
 
 
 if __name__ == "__main__":
