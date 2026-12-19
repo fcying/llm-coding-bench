@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n",
+      "expected": "ERR\n"
+    },
+    {
+      "input": "READY\nready\nREADY \nREADY\r\n",
+      "expected": "OK\nERR\nERR\nERR\n"
+    }
+  ]
+}

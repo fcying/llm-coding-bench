@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "[]\n",
+      "expected": "{\"balances\":[],\"rejected\":0}\n"
+    },
+    {
+      "input": "[[\"b\",-2],[\"a\",3],[\"a\",-3],[\"b\",2]]\n",
+      "expected": "{\"balances\":[[\"a\",0],[\"b\",2]],\"rejected\":1}\n"
+    },
+    {
+      "input": "[[\"x\",2],[\"x\",-4],[\"x\",-1]]\n",
+      "expected": "{\"balances\":[[\"x\",1]],\"rejected\":1}\n"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n0\n1\n1000000\n1000001\n",
+      "expected": "ERROR\n0\n1\n1000000\nERROR\n"
+    },
+    {
+      "input": "01\n+1\n1x\n999999999999999999999999\n",
+      "expected": "ERROR\nERROR\nERROR\nERROR\n"
+    }
+  ]
+}

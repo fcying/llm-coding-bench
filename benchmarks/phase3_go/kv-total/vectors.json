@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n",
+      "expected": "-\n"
+    },
+    {
+      "input": "z=2 a=-1 z=-2\n",
+      "expected": "a:-1,z:0\n"
+    },
+    {
+      "input": "b=3 a=4 b=2\n",
+      "expected": "a:4,b:5\n"
+    }
+  ]
+}

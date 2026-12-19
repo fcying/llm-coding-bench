@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "/a/..\n",
+      "expected": "/\n"
+    },
+    {
+      "input": "/../../a//b/./../c/\n",
+      "expected": "/a/c\n"
+    },
+    {
+      "input": "/\n",
+      "expected": "/\n"
+    }
+  ]
+}

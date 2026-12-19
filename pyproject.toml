@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-coding-bench"
+version = "0.2.0"
+description = "Reproducible coding and tool-calling model evaluation"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+llm-coding-bench = "llm_coding_bench.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

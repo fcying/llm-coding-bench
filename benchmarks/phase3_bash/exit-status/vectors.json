@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "OK\nOK\n",
+      "expected": "accepted\naccepted\n"
+    },
+    {
+      "input": "FAIL\nOK\n",
+      "expected": "rejected\naccepted\n"
+    }
+  ]
+}

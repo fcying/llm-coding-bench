@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n   \na\n",
+      "expected": "0\n0\n1\n"
+    },
+    {
+      "input": " a  b \n\ta b\n",
+      "expected": "2\n2\n"
+    }
+  ]
+}

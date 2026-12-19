@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "  a b  \n   \nx\n",
+      "expected": "a b\n\nx\n"
+    },
+    {
+      "input": " a  b\n\t x \n",
+      "expected": "a  b\n\t x\n"
+    }
+  ]
+}

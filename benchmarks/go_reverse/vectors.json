@@ -1,0 +1,1 @@
+{"cases":[{"input":"one two three\n","expected":"three two one\n"},{"input":"  alpha   beta \n\nsolo\n","expected":"beta alpha\n\nsolo\n"},{"input":"","expected":""}]}

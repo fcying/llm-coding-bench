@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "{\"now\":5,\"window\":0,\"events\":[]}\n",
+      "expected": "{}\n"
+    },
+    {
+      "input": "{\"now\":10,\"window\":5,\"events\":[{\"time\":5,\"key\":\"a\"},{\"time\":10,\"key\":\"b\"},{\"time\":11,\"key\":\"c\"},{\"time\":6,\"key\":\"b\"}]}\n",
+      "expected": "{\"b\":2}\n"
+    },
+    {
+      "input": "{\"now\":1,\"window\":0,\"events\":[{\"time\":1,\"key\":\"a\"}]}\n",
+      "expected": "{}\n"
+    },
+    {
+      "input": "{\"now\":10,\"window\":5,\"events\":[{\"time\":9,\"key\":\"z\"},{\"time\":8,\"key\":\"a\"}]}\n",
+      "expected": "{\"a\":1,\"z\":1}\n"
+    }
+  ]
+}

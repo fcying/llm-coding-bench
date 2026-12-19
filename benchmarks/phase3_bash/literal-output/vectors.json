@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "hello\n\n",
+      "expected": "hello\n\n"
+    },
+    {
+      "input": "%s literal\n\\n\n",
+      "expected": "%s literal\n\\n\n"
+    }
+  ]
+}

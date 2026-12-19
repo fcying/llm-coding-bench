@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\nhello+world\n%20%7e%25\n",
+      "expected": "\nhello+world\n ~%\n"
+    },
+    {
+      "input": "x%\n%GG\n%0A\n%7F\n%41%42\n",
+      "expected": "ERROR\nERROR\nERROR\nERROR\nAB\n"
+    }
+  ]
+}

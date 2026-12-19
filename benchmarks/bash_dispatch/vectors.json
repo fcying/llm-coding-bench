@@ -1,0 +1,1 @@
+{"cases":[{"input":"GO\ngo\nGo\n","expected":"RUN\nWAIT\nWAIT\n"},{"input":" GO\nGO \nSTOP\n\n","expected":"WAIT\nWAIT\nWAIT\nWAIT\n"},{"input":"","expected":""}]}

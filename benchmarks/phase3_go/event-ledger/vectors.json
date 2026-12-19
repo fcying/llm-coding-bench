@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n",
+      "expected": "0|\n"
+    },
+    {
+      "input": "+x:5 -x:5\n",
+      "expected": "0|x:0\n"
+    },
+    {
+      "input": "-b:2 +a:4 -a:5 +b:3\n",
+      "expected": "2|a:4,b:3\n"
+    }
+  ]
+}

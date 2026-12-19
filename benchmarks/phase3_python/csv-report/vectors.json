@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n",
+      "expected": "0;0;NA\n"
+    },
+    {
+      "input": "0,5,5\n9999\n",
+      "expected": "3;10;5\n1;9999;9999\n"
+    }
+  ]
+}

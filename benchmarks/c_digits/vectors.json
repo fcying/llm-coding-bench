@@ -1,0 +1,1 @@
+{"cases":[{"input":"a012z9\n","expected":"4\n"},{"input":"none\n000\n","expected":"0\n3\n"},{"input":"\n","expected":"0\n"},{"input":"","expected":""}]}

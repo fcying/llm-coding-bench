@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "{\"n\":0,\"edges\":[]}\n",
+      "expected": "[]\n"
+    },
+    {
+      "input": "{\"n\":4,\"edges\":[[0,2],[1,2]]}\n",
+      "expected": "[0,1,2,3]\n"
+    },
+    {
+      "input": "{\"n\":2,\"edges\":[[0,1],[1,0]]}\n",
+      "expected": "null\n"
+    }
+  ]
+}

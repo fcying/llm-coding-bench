@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\n",
+      "expected": "0\n"
+    },
+    {
+      "input": "abba\n",
+      "expected": "2\n"
+    },
+    {
+      "input": "abcabcbb\naaaaa\n",
+      "expected": "3\n1\n"
+    }
+  ]
+}

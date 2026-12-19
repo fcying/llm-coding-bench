@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "\nABC xyz 19!\n",
+      "expected": "\nabc xyz 19!\n"
+    },
+    {
+      "input": "Z-A_\n",
+      "expected": "z-a_\n"
+    }
+  ]
+}

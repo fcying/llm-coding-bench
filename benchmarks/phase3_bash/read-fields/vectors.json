@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "x=abc\ny=\n",
+      "expected": "abc\n\n"
+    },
+    {
+      "input": "x==\ny=a==\nz= a \\\n",
+      "expected": "=\na==\n a \\\n"
+    }
+  ]
+}
