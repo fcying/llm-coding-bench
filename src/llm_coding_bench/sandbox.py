@@ -5,12 +5,17 @@ host and daemon. Candidate source and inputs are never executed on the host.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import json
 import math
 from pathlib import Path
 import queue
 import re
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -51,6 +56,10 @@ _DOCKERFILE = _ROOT / "environments" / "Dockerfile"
 _BASE_PATTERN = re.compile(rb"^FROM\s+\S+@(sha256:[0-9a-f]{64})\s*$", re.MULTILINE)
 _MAX_OUTPUT = 16384
 _MAX_REQUEST = 1048576
+_MAX_ARTIFACT = 16777216
+_MAX_ENCODED_ARTIFACT = ((_MAX_ARTIFACT + 2) // 3) * 4
+_IMAGE_NAME = "llm-coding-bench:latest"
+_BUILD_LABEL = "llm-coding-bench.build-hash"
 _metadata: dict[str, dict] = {}
 _LANGUAGES = {
     "python": ("main.py", None, ["python3", "-I", "main.py"]),
@@ -73,8 +82,25 @@ def _control(args: list[str], *, timeout: float = 30, stdin: bytes | None = None
         raise SandboxError("Docker command failed; check the Docker daemon") from exc
 
 
-def ensure_image() -> dict:
-    """Build the immutable, input-addressed image if absent and report its identity."""
+def _inspect_image(reference: str) -> tuple[str, str | None] | None:
+    inspected = _control(["image", "inspect", "--format",
+                          '{{json .Id}} {{json (index .Config.Labels "llm-coding-bench.build-hash")}}',
+                          reference])
+    if inspected.returncode:
+        return None
+    try:
+        image, label = inspected.stdout.decode("utf-8").strip().split(" ", 1)
+        image_id, build_hash = json.loads(image), json.loads(label)
+    except (UnicodeError, ValueError):
+        return None
+    if (not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+            or (build_hash is not None and not isinstance(build_hash, str))):
+        return None
+    return image_id, build_hash
+
+
+def ensure_image(rebuild: bool = False) -> dict:
+    """Prepare the fixed tag and return the verified image identity and toolchains."""
     try:
         dockerfile = _DOCKERFILE.read_bytes()
     except OSError as exc:
@@ -84,22 +110,31 @@ def ensure_image() -> dict:
         raise SandboxError("Dockerfile base image is not pinned")
     base_digest = match.group(1).decode("ascii")
     digest = hashlib.sha256(dockerfile).hexdigest()
-    tag = "llm-coding-bench:" + digest
-    inspect = _control(["image", "inspect", "--format", "{{.Id}}", tag])
-    if inspect.returncode:
-        # The context is empty: the Dockerfile is the sole build input.
+    inspected = None if rebuild else _inspect_image(_IMAGE_NAME)
+    if inspected is None or inspected[1] != digest:
+        # stdin supplies the complete Dockerfile; no host build context is sent.
+        print("Building Docker sandbox image...", file=sys.stderr, flush=True)
         try:
-            build = subprocess.run(["docker", "build", "--pull=false", "-t", tag, "-"],
-                                   input=dockerfile, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=900, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise SandboxError("Docker image build failed; check the daemon and registry network") from exc
-        if build.returncode:
-            raise SandboxError("Docker image build failed; check the daemon and registry network")
-        inspect = _control(["image", "inspect", "--format", "{{.Id}}", tag])
-    image_id = inspect.stdout.decode("utf-8", "replace").strip()
-    if inspect.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
-        raise SandboxError("Docker image inspection failed")
+            with tempfile.TemporaryDirectory() as directory:
+                iidfile = Path(directory) / "image-id"
+                command = ["docker", "build", "--pull=false"]
+                if rebuild:
+                    command.append("--no-cache")
+                command += ["--label", f"{_BUILD_LABEL}={digest}", "--iidfile", str(iidfile),
+                            "-t", _IMAGE_NAME, "-"]
+                build = subprocess.run(command, input=dockerfile, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=900, check=False)
+                if build.returncode:
+                    raise SandboxError("Docker image build failed; check Docker permissions, daemon and registry network")
+                image_id = iidfile.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+            raise SandboxError("Docker image build failed; check Docker permissions, daemon and registry network") from exc
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            raise SandboxError("Docker image build did not return a valid image ID")
+        inspected = _inspect_image(image_id)
+        if inspected != (image_id, digest):
+            raise SandboxError("Built Docker image identity or build hash verification failed")
+    image_id = inspected[0]
     if image_id not in _metadata:
         versions = _control(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", image_id,
                              "-c", "python3 --version; gcc --version | head -n 1; go version; node --version; tsc --version; bash --version | head -n 1"], timeout=60)
@@ -108,11 +143,11 @@ def ensure_image() -> dict:
             raise SandboxError("Docker toolchain inspection failed")
         _metadata[image_id] = dict(zip(("python", "c", "go", "node", "typescript", "bash"), lines))
     return {"build_hash": digest, "image_id": image_id, "base_digest": base_digest,
-            "toolchains": dict(_metadata[image_id])}
+            "image_name": _IMAGE_NAME, "toolchains": dict(_metadata[image_id])}
 
 
 def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None = None,
-            total_timeout: float | None = None) -> tuple[str, int, str, str]:
+            total_timeout: float | None = None, output_limit: int = _MAX_OUTPUT) -> tuple[str, int, str, str]:
     """Bound Docker pipes and start the execution deadline at trusted acknowledgement."""
     started_at = time.monotonic()
     total_deadline = float("inf")
@@ -155,7 +190,7 @@ def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None
                         pending_ack = False
                         ready_at[0] = time.monotonic()
                         events.put("started")
-                available = _MAX_OUTPUT - len(target)
+                available = (output_limit if not check_ack else _MAX_OUTPUT) - len(target)
                 target.extend(chunk[:available])
                 if len(chunk) > available:
                     events.put("output_limit")
@@ -250,7 +285,7 @@ def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None
 
 
 def _exec(container: str, command: list[str], data: bytes, timeout: float, *,
-          total_timeout: float | None = None) -> tuple[str, int, str, str]:
+          total_timeout: float | None = None, output_limit: int = _MAX_OUTPUT) -> tuple[str, int, str, str]:
     # Only the wrapper's success and generic child-failure codes are trusted.
     # Exact nonzero child exit codes cannot safely be recovered from Docker CLI.
     wrapper = ('IFS= read -r token || exit 1; printf "LCB_START_%s\\n" "$token" >&2; '
@@ -258,7 +293,7 @@ def _exec(container: str, command: list[str], data: bytes, timeout: float, *,
     nonce = uuid.uuid4().hex.encode("ascii")
     status, code, stdout, stderr = _stream(
         ["exec", "-i", "--user", "65534:65534", container, "sh", "-c", wrapper, "sh", *command],
-        data, timeout, nonce=nonce, total_timeout=total_timeout)
+        data, timeout, nonce=nonce, total_timeout=total_timeout, output_limit=output_limit)
     if status == "ok":
         if code == 64:
             code = 1
@@ -302,7 +337,7 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
                   timeout_seconds: float = 120, memory_mib: int = 512, cpus: int = 1,
                   case_timeout_seconds: int = 10, compile_timeout_seconds: int = 60,
                   image_id: str | None = None) -> SandboxResult:
-    """Compile separately and run each input in its own isolated container."""
+    """Compile once and run each input in its own isolated container."""
     start = time.monotonic()
     if (not isinstance(source, str) or not isinstance(language, str) or language not in _LANGUAGES
             or isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence)
@@ -324,6 +359,8 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
         if image is None:
             image = ensure_image()["image_id"]
         filename, compile_command, run_command = _LANGUAGES[language]
+        artifact_name = "main.js" if language == "typescript" else "program"
+        artifact = None
         for case in cases:
             name = "lcb-" + uuid.uuid4().hex
             container = name
@@ -351,10 +388,11 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise SandboxError("Docker setup timed out")
-                status, code, _, _ = _exec(container, ["sh", "-c", 'cat > "$1"', "sh", filename], source.encode(), remaining, total_timeout=remaining)
-                if status != "ok" or code:
-                    raise SandboxError("Docker source transfer failed")
-                if compile_command:
+                if not compile_command or artifact is None:
+                    status, code, _, _ = _exec(container, ["sh", "-c", 'cat > "$1"', "sh", filename], source.encode(), remaining, total_timeout=remaining)
+                    if status != "ok" or code:
+                        raise SandboxError("Docker source transfer failed")
+                if compile_command and artifact is None:
                     remaining = deadline - time.monotonic()
                     compile_start = time.monotonic()
                     if remaining <= 0:
@@ -368,6 +406,34 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
                         elif status == "output_limit":
                             outcome = "output_limit"
                         raise _CompileFailure(outcome)
+                    if len(cases) > 1:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise SandboxError("Docker setup timed out")
+                        status, code, encoded, _ = _exec(
+                            container, ["sh", "-c", 'test -f "$1" && test ! -L "$1" && base64 -w 0 "$1"',
+                                        "sh", artifact_name], b"", remaining, total_timeout=remaining,
+                            output_limit=_MAX_ENCODED_ARTIFACT)
+                        if status != "ok" or code:
+                            raise SandboxError("Docker compiled artifact transfer failed or exceeded size limit")
+                        try:
+                            artifact = encoded.encode("ascii")
+                            decoded = base64.b64decode(artifact, validate=True)
+                        except (UnicodeError, binascii.Error, ValueError) as exc:
+                            raise SandboxError("Docker compiled artifact transfer failed") from exc
+                        if len(decoded) > _MAX_ARTIFACT:
+                            raise SandboxError("Docker compiled artifact exceeds size limit")
+                        del decoded
+                elif compile_command:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise SandboxError("Docker setup timed out")
+                    mode = "644" if language == "typescript" else "755"
+                    status, code, _, _ = _exec(
+                        container, ["sh", "-c", 'base64 -d > "$1" && chmod "$2" "$1"',
+                                    "sh", artifact_name, mode], artifact, remaining, total_timeout=remaining)
+                    if status != "ok" or code:
+                        raise SandboxError("Docker compiled artifact transfer failed")
                 remaining = deadline - time.monotonic()
                 case_start = time.monotonic()
                 if remaining <= 0:

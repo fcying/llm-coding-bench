@@ -5,9 +5,9 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from llm_coding_bench.api import APIError, _redact_text, request_chat
+from llm_coding_bench.api import APIError, _redact_text, _resolve, request_chat
 
 
 @contextlib.contextmanager
@@ -87,6 +87,37 @@ class ChatClientTests(unittest.TestCase):
         self.assertIsNotNone(result["first_token_seconds"])
         self.assertIsNone(result["first_content_seconds"])
 
+    def test_stream_utf8_and_json_split_across_network_reads(self):
+        stream = ('data: {"choices":\n'
+                  'data: [{"index":0,"delta":{"content":"你好"},"finish_reason":"stop"}]}\n\n'
+                  'data: [DONE]\n\n').encode("utf-8")
+
+        def respond(handler, body):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.end_headers()
+            for byte in stream:
+                handler.wfile.write(bytes([byte]))
+                handler.wfile.flush()
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, "", {"stream": True}, 2)
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "你好")
+        self.assertIsNotNone(result["first_token_seconds"])
+        self.assertIsNotNone(result["first_content_seconds"])
+
+    def test_role_only_stream_has_no_first_token(self):
+        stream = (b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
+                  b'data: [DONE]\n\n')
+
+        def respond(handler, body):
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url:
+            result = request_chat(url, "", {"stream": True}, 2)
+        self.assertIsNone(result["first_token_seconds"])
+        self.assertIsNone(result["first_content_seconds"])
+
     def test_tool_function_name_counts_as_first_token(self):
         chunks = [
             {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function"}]}}]},
@@ -159,7 +190,7 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "", {"stream": True}, 0.15, read_timeout=0.1)
+                request_chat(url, "", {"stream": True}, 0.15)
         self.assertEqual(caught.exception.reason, "total_timeout")
         self.assertEqual(caught.exception.attempts, 1)
 
@@ -173,23 +204,31 @@ class ChatClientTests(unittest.TestCase):
             return []
 
         try:
-            with patch("llm_coding_bench.api.socket.getaddrinfo", blocked_lookup):
+            with patch("llm_coding_bench.api.socket.getaddrinfo", blocked_lookup), patch("llm_coding_bench.api.CONNECT_TIMEOUT", 0.05):
                 started = time.monotonic()
                 with self.assertRaises(APIError) as caught:
-                    request_chat("http://blocked.invalid", "", {}, 1, retries=1, connect_timeout=0.05)
+                    request_chat("http://blocked.invalid", "", {}, 1, retries=1)
                 elapsed = time.monotonic() - started
                 self.assertEqual(caught.exception.reason, "connect_timeout")
                 self.assertEqual(caught.exception.attempts, 2)
                 self.assertEqual(len(calls), 1)
                 self.assertLess(elapsed, 0.8)
                 with self.assertRaises(APIError) as caught:
-                    request_chat("http://blocked.invalid", "", {}, 0.05, retries=0, connect_timeout=1)
+                    request_chat("http://blocked.invalid", "", {}, 0.04, retries=0)
                 self.assertEqual(caught.exception.reason, "total_timeout")
                 self.assertEqual(len(calls), 1)
         finally:
             release.set()
 
-    def test_stalled_stream_has_read_inactivity_timeout(self):
+    def test_dns_wait_rechecks_deadline_after_early_timeout(self):
+        event = Mock()
+        event.wait.side_effect = [False, True]
+        entry = {"event": event, "addresses": []}
+        with patch.dict("llm_coding_bench.api._DNS_INFLIGHT", {("example.test", 80): entry}):
+            self.assertEqual(_resolve("example.test", 80, time.monotonic() + 1), [])
+        self.assertEqual(event.wait.call_count, 2)
+
+    def test_stalled_stream_obeys_total_timeout(self):
         calls = []
 
         def respond(handler, body):
@@ -202,9 +241,41 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "", {"stream": True}, 2, retries=2, read_timeout=0.05)
-        self.assertEqual(caught.exception.reason, "read_timeout")
+                request_chat(url, "", {"stream": True}, 0.05, retries=2)
+        self.assertEqual(caught.exception.reason, "total_timeout")
         self.assertEqual(len(calls), 1)
+
+    def test_stalled_http_error_body_obeys_total_timeout(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            handler.send_response(400)
+            handler.send_header("Content-Length", "100")
+            handler.end_headers()
+            handler.wfile.write(b'{"error":')
+            handler.wfile.flush()
+            time.sleep(0.2)
+
+        with server_for(handler_for(respond)) as url:
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 0.05)
+        self.assertEqual(caught.exception.reason, "total_timeout")
+        self.assertEqual(caught.exception.attempts, 1)
+        self.assertEqual(len(calls), 1)
+
+    def test_early_socket_timeout_uses_total_budget_for_response(self):
+        for status in (200, 400):
+            with self.subTest(status=status):
+                def respond(handler, body):
+                    reply(handler, status, b'{}')
+
+                with server_for(handler_for(respond)) as url, patch(
+                        "http.client.HTTPResponse.read1", side_effect=TimeoutError("early timeout")):
+                    with self.assertRaises(APIError) as caught:
+                        request_chat(url, "", {}, 2)
+                self.assertEqual(caught.exception.reason, "total_timeout")
+                self.assertEqual(caught.exception.attempts, 1)
 
     def test_response_redacts_key(self):
         def respond(handler, body):
@@ -285,7 +356,7 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "secret", {"unsupported": True}, 2, retries=3)
+                request_chat(url, "secret", {"unsupported": True}, 2, retries=2)
         self.assertEqual(len(requests), 1)
         self.assertEqual(caught.exception.attempts, 1)
         self.assertIn("400", str(caught.exception))
@@ -314,22 +385,39 @@ class ChatClientTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertNotIn("secret-key", str(caught.exception))
 
-    def test_transport_retry_only_before_response(self):
+    def test_connection_failure_is_retried(self):
+        from llm_coding_bench.api import _connect_resolved
+
         calls = []
 
-        def respond(handler, body):
-            calls.append(body)
+        def connect(*args):
+            calls.append(1)
             if len(calls) == 1:
-                handler.connection.shutdown(socket.SHUT_RDWR)
-                handler.connection.close()
-            else:
-                reply(handler, 200, b'{"choices": []}')
+                raise ConnectionRefusedError()
+            return _connect_resolved(*args)
 
-        with server_for(handler_for(respond)) as url:
+        def respond(handler, body):
+            reply(handler, 200, b'{"choices": []}')
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api._connect_resolved", connect):
             result = request_chat(url, "", {}, 2, retries=1)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["attempts"], 2)
         self.assertIsNone(result["first_content_seconds"])
+
+    def test_disconnect_after_request_is_not_retried(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            handler.connection.shutdown(socket.SHUT_RDWR)
+            handler.connection.close()
+
+        with server_for(handler_for(respond)) as url:
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {}, 2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(caught.exception.attempts, 1)
 
     def test_response_read_failure_is_not_retried(self):
         calls = []
@@ -346,7 +434,7 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "", {}, 2, retries=3)
+                request_chat(url, "", {}, 2, retries=2)
         self.assertEqual(len(calls), 1)
         self.assertEqual(caught.exception.attempts, 1)
 
@@ -359,7 +447,7 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "", {}, 2, retries=3)
+                request_chat(url, "", {}, 2, retries=2)
         self.assertEqual(caught.exception.attempts, 1)
         self.assertEqual(len(calls), 1)
 
@@ -372,7 +460,7 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "", {"stream": True}, 2, retries=3)
+                request_chat(url, "", {"stream": True}, 2, retries=2)
         self.assertIn("[DONE]", str(caught.exception))
         self.assertEqual(caught.exception.attempts, 1)
         self.assertEqual(len(calls), 1)
@@ -386,13 +474,49 @@ class ChatClientTests(unittest.TestCase):
 
         with server_for(handler_for(respond)) as url:
             with self.assertRaises(APIError) as caught:
-                request_chat(url, "secret", {}, 2, retries=3)
+                request_chat(url, "secret", {}, 2, retries=2)
         self.assertNotIn("secret", str(caught.exception))
         self.assertEqual(caught.exception.attempts, 1)
         self.assertEqual(len(calls), 1)
 
+    def test_explicit_stream_options_rejection_is_classified(self):
+        examples = [
+            ({"code": "unsupported_parameter", "param": "stream_options"}, "unsupported_stream_options"),
+            ({"code": "unknown_parameter", "param": "stream_options"}, "unsupported_stream_options"),
+            ({"code": "unsupported_feature", "param": "stream_options"}, "unsupported_stream_options"),
+            ({"code": "unsupported_feature", "param": "tools"}, "unsupported_tool_calling"),
+            ({"message": "stream_options is unsupported"}, "http_error"),
+            ({"code": "unsupported_parameter", "param": "model"}, "http_error"),
+        ]
+        for error, expected in examples:
+            with self.subTest(error=error):
+                def respond(handler, body):
+                    reply(handler, 400, json.dumps({"error": error}).encode())
+                with server_for(handler_for(respond)) as url:
+                    with self.assertRaises(APIError) as caught:
+                        request_chat(url, "", {"stream": True}, 2)
+                self.assertEqual(caught.exception.reason, expected)
+                self.assertEqual(caught.exception.attempts, 1)
+
+    def test_prefill_can_wait_without_a_fixed_read_timeout(self):
+        timeouts = []
+        original = socket.socket.settimeout
+
+        def settimeout(sock, value):
+            timeouts.append(value)
+            return original(sock, value)
+
+        def respond(handler, body):
+            time.sleep(0.08)
+            reply(handler, 200, b'{"choices": []}')
+
+        with server_for(handler_for(respond)) as url, patch.object(socket.socket, "settimeout", settimeout):
+            result = request_chat(url, "", {}, 60)
+        self.assertEqual(result["attempts"], 1)
+        self.assertTrue(any(value is not None and value > 30 for value in timeouts))
+
     def test_invalid_parameters_fail_before_network(self):
-        for kwargs in ({"timeout": 0}, {"retries": -1}, {"payload": []}, {"base_url": "file:///etc/passwd"}):
+        for kwargs in ({"timeout": 0}, {"retries": -1}, {"retries": 3}, {"payload": []}, {"base_url": "file:///etc/passwd"}):
             params = {"base_url": "http://127.0.0.1:1/v1", "api_key": "secret", "payload": {}, "timeout": 1}
             params.update(kwargs)
             with self.subTest(kwargs=kwargs), self.assertRaises(APIError) as caught:

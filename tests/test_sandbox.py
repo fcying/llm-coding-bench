@@ -1,4 +1,7 @@
+import base64
 import hashlib
+import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -18,17 +21,22 @@ def completed(code=0, output=b""):
 class ImageTests(unittest.TestCase):
     def setUp(self):
         sandbox._metadata.clear()
+        self.digest = hashlib.sha256(sandbox._DOCKERFILE.read_bytes()).hexdigest()
+        self.versions = b"Python 3\ngcc 14\ngo version go1\nv22\nVersion 5\nGNU bash\n"
+
+    def inspected(self, image=IMAGE, label=None):
+        return completed(output=(json.dumps(image) + " " + json.dumps(label) + "\n").encode())
 
     @patch("llm_coding_bench.sandbox.subprocess.run")
     def test_existing_image_is_not_built_and_metadata_is_cached(self, run):
-        versions = b"Python 3\ngcc 14\ngo version go1\nv22\nVersion 5\nGNU bash\n"
-        run.side_effect = [completed(output=(IMAGE + "\n").encode()), completed(output=versions),
-                           completed(output=(IMAGE + "\n").encode())]
+        run.side_effect = [self.inspected(label=self.digest), completed(output=self.versions),
+                           self.inspected(label=self.digest)]
         first = sandbox.ensure_image()
         second = sandbox.ensure_image()
         self.assertEqual(first, second)
         self.assertEqual(first["image_id"], IMAGE)
-        self.assertEqual(first["build_hash"], hashlib.sha256(sandbox._DOCKERFILE.read_bytes()).hexdigest())
+        self.assertEqual(first["image_name"], "llm-coding-bench:latest")
+        self.assertEqual(first["build_hash"], self.digest)
         self.assertEqual(first["toolchains"]["go"], "go version go1")
         self.assertEqual(len(run.call_args_list), 3)
         self.assertFalse(any("build" in call.args[0] for call in run.call_args_list))
@@ -41,7 +49,60 @@ class ImageTests(unittest.TestCase):
         args = run.call_args_list[1]
         self.assertEqual(args.kwargs["input"], sandbox._DOCKERFILE.read_bytes())
         self.assertIn("--pull=false", args.args[0])
+        self.assertIn(f"llm-coding-bench.build-hash={self.digest}", args.args[0])
         self.assertEqual(args.args[0][-1], "-")
+        self.assertEqual(len(run.call_args_list), 2)
+
+    def test_missing_or_changed_label_builds_and_inspects_the_iid_not_latest(self):
+        for initial in (completed(1), self.inspected(), self.inspected(label="old")):
+            with self.subTest(initial=initial):
+                commands = []
+                def run(args, **kwargs):
+                    commands.append(args)
+                    if args[1] == "build":
+                        Path(args[args.index("--iidfile") + 1]).write_text(IMAGE + "\n")
+                        return completed()
+                    if args[1] == "run":
+                        return completed(output=self.versions)
+                    if args[-1] == IMAGE:
+                        return self.inspected(label=self.digest)
+                    return initial
+                with patch("llm_coding_bench.sandbox.subprocess.run", side_effect=run):
+                    result = sandbox.ensure_image()
+                self.assertEqual(result["image_id"], IMAGE)
+                self.assertEqual(commands[2][-1], IMAGE)
+                self.assertIn("llm-coding-bench:latest", commands[1])
+                self.assertNotIn("--no-cache", commands[1])
+
+    def test_forced_build_rejects_wrong_iid_label_without_fallback(self):
+        commands = []
+        def run(args, **kwargs):
+            commands.append(args)
+            if args[1] == "build":
+                Path(args[args.index("--iidfile") + 1]).write_text(IMAGE)
+                return completed()
+            return self.inspected(label="wrong")
+        with patch("llm_coding_bench.sandbox.subprocess.run", side_effect=run):
+            with self.assertRaises(sandbox.SandboxError):
+                sandbox.ensure_image(rebuild=True)
+        self.assertEqual(commands[0][1], "build")
+        self.assertIn("--no-cache", commands[0])
+        self.assertIn("--pull=false", commands[0])
+        self.assertEqual(commands[1][-1], IMAGE)
+        self.assertEqual(len(commands), 2)
+
+    def test_forced_build_uses_validated_image_id(self):
+        def run(args, **kwargs):
+            if args[1] == "build":
+                Path(args[args.index("--iidfile") + 1]).write_text(IMAGE)
+                return completed()
+            if args[1] == "run":
+                self.assertIn(IMAGE, args)
+                return completed(output=self.versions)
+            self.assertEqual(args[-1], IMAGE)
+            return self.inspected(label=self.digest)
+        with patch("llm_coding_bench.sandbox.subprocess.run", side_effect=run):
+            self.assertEqual(sandbox.ensure_image(rebuild=True)["image_id"], IMAGE)
 
 
 class StreamTests(unittest.TestCase):
@@ -103,7 +164,7 @@ class StreamTests(unittest.TestCase):
     def test_execution_budget_starts_after_ack(self):
         script = ("import sys,time; n=sys.stdin.buffer.readline(); time.sleep(0.3); "
                   "sys.stderr.buffer.write(b'LCB_START_'+n); sys.stderr.flush(); "
-                  "time.sleep(0.05); print('ok')")
+                  "time.sleep(0.05); sys.stdout.buffer.write(b'ok\\n')")
         result = self.run_helper(script, timeout=0.2, nonce=b"private", total_timeout=3)
         self.assertEqual(result[0], "ok")
         self.assertEqual(result[2], "ok\n")
@@ -140,6 +201,55 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual([c for c in self.commands if c[0] == "rm"], [["rm", "-f", CONTAINER]] * 2)
         self.assertEqual(execute.call_args_list[1].args[2], b"one")
         self.assertEqual(execute.call_args_list[3].args[2], b"two")
+
+    @patch("llm_coding_bench.sandbox._exec")
+    def test_compiled_artifact_is_copied_to_isolated_cases(self, execute):
+        encoded = base64.b64encode(b"compiled program")
+        execute.side_effect = [("ok", 0, "", ""), ("ok", 0, "", ""),
+                               ("ok", 0, encoded.decode(), ""), ("ok", 0, "first", ""),
+                               ("ok", 0, "", ""), ("ok", 0, "second", "")]
+        with patch.object(sandbox, "_control", side_effect=self.control):
+            result = sandbox.run_candidate("int main(){}", "c", ["one", "two"], image_id=IMAGE)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual([case.stdout for case in result.cases], ["first", "second"])
+        self.assertEqual(sum(call.args[1][0] == "gcc" for call in execute.call_args_list), 1)
+        self.assertEqual(execute.call_args_list[4].args[2], encoded)
+        self.assertIn("base64 -d", execute.call_args_list[4].args[1][2])
+        self.assertEqual(len([c for c in self.commands if c[0] == "create"]), 2)
+        self.assertEqual(len([c for c in self.commands if c[0] == "rm"]), 2)
+
+    @patch("llm_coding_bench.sandbox._exec")
+    def test_typescript_empty_artifact_is_preserved_across_cases(self, execute):
+        execute.side_effect = [("ok", 0, "", ""), ("ok", 0, "", ""),
+                               ("ok", 0, "", ""), ("ok", 0, "", ""),
+                               ("ok", 0, "", ""), ("ok", 0, "", ""),
+                               ("ok", 0, "", "")]
+        with patch.object(sandbox, "_control", side_effect=self.control):
+            result = sandbox.run_candidate("", "typescript", ["", ""], image_id=IMAGE)
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(sum(call.args[1][0] == "tsc" for call in execute.call_args_list), 1)
+        self.assertEqual(execute.call_args_list[4].args[1][-2:], ["main.js", "644"])
+        self.assertEqual(execute.call_args_list[4].args[2], b"")
+
+    @patch("llm_coding_bench.sandbox._exec")
+    def test_bad_or_oversized_artifact_fails_closed_and_cleans_up(self, execute):
+        for status, encoded in (("ok", "not base64!"), ("output_limit", ""), ("ok", "YWFhYQ==")):
+            execute.side_effect = [("ok", 0, "", ""), ("ok", 0, "", ""), (status, 0, encoded, "")]
+            with patch.object(sandbox, "_control", side_effect=self.control), patch.object(sandbox, "_MAX_ARTIFACT", 3):
+                result = sandbox.run_candidate("x", "c", ["one", "two"], image_id=IMAGE)
+            self.assertEqual(result.status, "sandbox_error")
+            self.assertEqual(self.commands[-1], ["rm", "-f", CONTAINER])
+
+    @patch("llm_coding_bench.sandbox._exec")
+    def test_artifact_import_failure_stops_and_cleans_each_container(self, execute):
+        execute.side_effect = [("ok", 0, "", ""), ("ok", 0, "", ""),
+                               ("ok", 0, "YQ==", ""), ("ok", 0, "first", ""),
+                               ("ok", 1, "", "")]
+        with patch.object(sandbox, "_control", side_effect=self.control):
+            result = sandbox.run_candidate("x", "c", ["one", "two"], image_id=IMAGE)
+        self.assertEqual(result.status, "sandbox_error")
+        self.assertEqual(len(result.cases), 1)
+        self.assertEqual(len([c for c in self.commands if c[0] == "rm"]), 2)
 
     @patch("llm_coding_bench.sandbox.ensure_image", return_value={"image_id": IMAGE})
     @patch("llm_coding_bench.sandbox._exec")

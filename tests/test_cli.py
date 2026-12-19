@@ -45,8 +45,8 @@ class SmokeTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update({"BENCH_MODEL": "org/model:Q4", "BENCH_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
                             "BENCH_API_KEY": "", "OPENAI_API_KEY": "wrong-secret", "OPENAI_BASE_URL": "http://wrong"})
-                command = [sys.executable, str(ROOT / "run.py"), "--dataset", str(ROOT / "benchmarks"),
-                           "--task", "typescript-review-discount", "--label", "Q4/test"]
+                command = [sys.executable, str(ROOT / "run.py"), "--task", "typescript-review-discount",
+                           "--label", "Q4/test", "--rebuild"]
                 processes = [subprocess.Popen(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                              for _ in range(2)]
                 for process in processes:
@@ -59,16 +59,37 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(len({path.stem for path in paths}), 2)
                 self.assertEqual({path.stem for path in paths}, {path.stem for path in reports})
                 for path in paths:
+                    self.assertTrue(path.name.startswith("org-model-Q4_typescript-review-discount_Q4-test_"))
                     text = path.read_text()
                     result = json.loads(text)
+                    self.assertEqual(result["mode"], "typescript-review-discount")
+                    self.assertEqual(result["status"], "Complete")
+                    self.assertEqual(result["filters"], {"language": None, "task": "typescript-review-discount"})
+                    self.assertEqual(len(result["tasks"]), 1)
                     self.assertEqual(result["tasks"][0]["status"], "Passed")
+                    self.assertIsNone(result["environment"]["docker"])
+                    self.assertEqual(result["performance"]["prompt_tokens"], 4)
+                    self.assertEqual(result["performance"]["completion_tokens"], 3)
+                    self.assertEqual(result["performance"]["total_tokens"], 7)
                     self.assertEqual(result["label"], "Q4/test")
                     self.assertNotIn("wrong-secret", text)
                 self.assertEqual(len(received), 2)
                 for payload, authorization in received:
                     self.assertIsNone(authorization)
-                    self.assertEqual(set(payload), {"model", "messages", "stream"})
+                    self.assertEqual(set(payload), {"model", "messages", "stream", "stream_options"})
                     self.assertTrue(payload["stream"])
+                    self.assertEqual(payload["stream_options"], {"include_usage": True})
+
+                for args in (["run"], ["--dataset", str(ROOT / "benchmarks")],
+                             ["--task", "missing-task"],
+                             ["--smoke", "--task", "typescript-review-discount"]):
+                    with self.subTest(args=args):
+                        completed = subprocess.run([sys.executable, str(ROOT / "run.py"), *args],
+                                                   cwd=temp, env=env, stdout=subprocess.PIPE,
+                                                   stderr=subprocess.PIPE, timeout=30)
+                        self.assertNotEqual(completed.returncode, 0, (completed.stdout, completed.stderr))
+                self.assertEqual(len(received), 2)
+                self.assertEqual(len(list((Path(temp) / "results").glob("*.json"))), 2)
         finally:
             server.shutdown()
             server.server_close()

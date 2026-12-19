@@ -10,6 +10,10 @@ import time
 import urllib.parse
 from typing import Any
 
+DEFAULT_TIMEOUT = 600
+CONNECT_TIMEOUT = 10
+MAX_RETRIES = 2
+
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_LINE_BYTES = 1024 * 1024
 _DNS_LOCK = threading.Lock()
@@ -48,9 +52,13 @@ def _resolve(host: str, port: int, deadline: float):
             threading.Thread(target=resolve, daemon=True).start()
         else:
             _DNS_SLOTS.release()
-    remaining = deadline - time.monotonic()
-    if remaining <= 0 or not entry["event"].wait(remaining):
-        raise TimeoutError("DNS resolution timed out")
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DNS resolution timed out")
+        completed = entry["event"].wait(remaining)
+        if completed:
+            break
     if "error" in entry:
         raise entry["error"]
     return entry["addresses"]
@@ -104,6 +112,8 @@ def _http_error_reason(response) -> str:
             if not part:
                 break
             body.extend(part)
+    except TimeoutError:
+        raise
     except (OSError, http.client.HTTPException):
         return "http_error"
     if len(body) > 65536:
@@ -118,6 +128,9 @@ def _http_error_reason(response) -> str:
     if not isinstance(error, dict):
         return "http_error"
     code = error.get("code")
+    if (error.get("param") == "stream_options"
+            and code in ("unsupported_feature", "unsupported_parameter", "unknown_parameter", "invalid_parameter")):
+        return "unsupported_stream_options"
     if code == "tool_calls_not_supported":
         return "unsupported_tool_calling"
     if code == "unsupported_feature" and error.get("param") == "tools":
@@ -319,8 +332,8 @@ def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bo
     if _redact(result, secret) != result:
         return None, True
     if not stream:
-        safe = _redact(json.loads(raw), secret)
         original = json.loads(raw)
+        safe = _redact(original, secret)
         if safe != original:
             return json.dumps(safe, ensure_ascii=False), True
         sanitized = _redact_text(raw, secret)
@@ -400,8 +413,9 @@ def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bo
     return sanitized, changed
 
 
-def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float, retries: int = 2, *, connect_timeout: float = 10, read_timeout: float = 30) -> dict[str, Any]:
-    """Send the supplied payload, retrying only transport failures before headers."""
+def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> dict[str, Any]:
+    """Send a chat request within one total budget, retrying connection failures only."""
+    started = time.monotonic()
     try:
         parsed = urllib.parse.urlsplit(base_url)
         hostname = parsed.hostname
@@ -418,11 +432,10 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
         raise APIError("api_key must be a valid header value", reason="validation") from None
     if not isinstance(payload, dict):
         raise APIError("payload must be a dictionary", reason="validation")
-    for name, value in (("timeout", timeout), ("connect_timeout", connect_timeout), ("read_timeout", read_timeout)):
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value < float("inf"):
-            raise APIError(f"{name} must be a positive finite number", reason="validation")
-    if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0:
-        raise APIError("retries must be a non-negative integer", reason="validation")
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout < float("inf"):
+        raise APIError("timeout must be a positive finite number", reason="validation")
+    if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= MAX_RETRIES:
+        raise APIError(f"retries must be an integer between 0 and {MAX_RETRIES}", reason="validation")
     try:
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError, UnicodeError):
@@ -435,7 +448,6 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
         headers["Accept"] = "text/event-stream"
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    started = time.monotonic()
     deadline = started + timeout
     for attempt in range(1, retries + 2):
         remaining = deadline - time.monotonic()
@@ -444,8 +456,8 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
         cls = http.client.HTTPConnection
         if parsed.scheme == "https":
             cls = http.client.HTTPSConnection
-        conn = cls(hostname, port, timeout=min(connect_timeout, remaining))
-        connect_deadline = min(deadline, time.monotonic() + connect_timeout)
+        conn = cls(hostname, port, timeout=min(CONNECT_TIMEOUT, remaining))
+        connect_deadline = min(deadline, time.monotonic() + CONNECT_TIMEOUT)
 
         def create_connection(address, socket_timeout, source_address):
             return _connect_resolved(address, socket_timeout, source_address, connect_deadline)
@@ -459,7 +471,7 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise APIError("Total request timeout", attempt, "total_timeout")
-            sock.settimeout(min(read_timeout, remaining))
+            sock.settimeout(remaining)
             expired = threading.Event()
 
             def stop_request():
@@ -493,15 +505,13 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
                 raise APIError("Total request timeout", attempt, "total_timeout") from None
             raise
         except (OSError, http.client.HTTPException) as exc:
-            if time.monotonic() >= deadline or (timer is not None and expired.is_set()):
+            if (time.monotonic() >= deadline or (timer is not None and expired.is_set())
+                    or (phase != "connect" and isinstance(exc, TimeoutError))):
                 raise APIError("Total request timeout", attempt, "total_timeout") from None
             reason = "transport_error"
-            if isinstance(exc, (TimeoutError, socket.timeout)):
-                if phase == "connect":
-                    reason = "connect_timeout"
-                else:
-                    reason = "read_timeout"
-            if phase != "response" and attempt <= retries:
+            if isinstance(exc, TimeoutError):
+                reason = "connect_timeout"
+            if phase == "connect" and attempt <= retries:
                 continue
             raise APIError("API transport failure", attempt, reason) from None
         finally:

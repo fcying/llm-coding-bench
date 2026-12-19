@@ -5,7 +5,7 @@ import math
 import re
 import time
 
-from .api import APIError, request_chat
+from .api import APIError, DEFAULT_TIMEOUT, MAX_RETRIES, request_chat
 from .scoring import score_review
 
 SYSTEM_PROMPT = "Follow the task instructions exactly. Do not assume access to external resources."
@@ -145,7 +145,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
     result = {"id": task["id"], "version": task["version"], "kind": task["kind"],
               "language": task["language"], "category": task["category"],
               "difficulty": task["difficulty"], "status": "Infrastructure Error",
-              "reason": None, "responses": [], "metrics": {}}
+              "reason": None, "responses": [], "requests": [], "metrics": {}}
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": task["prompt"]}]
     result["conversation"] = [dict(message) for message in messages]
@@ -166,17 +166,51 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
             tool_rounds = _tool_rounds(task["tool"])
         while True:
             payload = {"model": connection["model"], "messages": list(messages), "stream": True}
+            if connection.get("stream_options_supported") is not False:
+                payload["stream_options"] = {"include_usage": True}
             if task["kind"] == "tool":
                 payload["tools"] = task["tool"]["schemas"]
             request_started = time.monotonic()
-            try:
-                reply = request(connection["base_url"], connection["api_key"], payload,
-                                connection.get("timeout", 60), connection.get("retries", 2),
-                                connect_timeout=connection.get("connect_timeout", 10),
-                                read_timeout=connection.get("read_timeout", 30))
-            except APIError:
-                failed_duration += time.monotonic() - request_started
-                raise
+            timeout = connection.get("timeout", DEFAULT_TIMEOUT)
+            deadline = request_started + timeout
+            previous_attempts = 0
+            fallback_elapsed = 0.0
+            fallback = False
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    failed_duration += time.monotonic() - request_started
+                    raise APIError("Total request timeout", previous_attempts, "total_timeout")
+                record = {"stream": True, "stream_options_fallback": fallback,
+                          "timeout_seconds": remaining, "max_retries": MAX_RETRIES - previous_attempts}
+                if "stream_options" in payload:
+                    record["stream_options"] = dict(payload["stream_options"])
+                result["requests"].append(record)
+                try:
+                    reply = request(connection["base_url"], connection["api_key"], payload,
+                                    remaining, MAX_RETRIES - previous_attempts)
+                except APIError as exc:
+                    record.update(attempts=exc.attempts, reason=exc.reason)
+                    previous_attempts += exc.attempts
+                    if (exc.reason == "unsupported_stream_options"
+                            and "stream_options" in payload):
+                        connection["stream_options_supported"] = False
+                        if previous_attempts <= MAX_RETRIES:
+                            payload = dict(payload)
+                            del payload["stream_options"]
+                            fallback = True
+                            fallback_elapsed = time.monotonic() - request_started
+                            continue
+                    failed_duration += time.monotonic() - request_started
+                    raise APIError("API request failed", previous_attempts, exc.reason) from None
+                record.update(attempts=reply["attempts"], reason=None)
+                reply = dict(reply)
+                reply["attempts"] += previous_attempts
+                reply["duration_seconds"] += fallback_elapsed
+                for field in ("first_token_seconds", "first_content_seconds"):
+                    if reply.get(field) is not None:
+                        reply[field] += fallback_elapsed
+                break
             response = reply["response"]
             usage = _usage({})
             if isinstance(response, dict):
@@ -194,7 +228,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                                         "raw_response_redacted": reply.get("raw_response_redacted", False),
                                         "duration_seconds": reply["duration_seconds"],
                                         "first_token_seconds": reply.get("first_token_seconds"),
-                                        "first_content_seconds": reply["first_content_seconds"],
+                                        "first_content_seconds": reply.get("first_content_seconds"),
                                         "attempts": reply["attempts"], "usage": usage,
                                         "server_tokens_per_second": server_rate})
             try:

@@ -1,6 +1,7 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from llm_coding_bench.api import APIError
 from llm_coding_bench.runner import execute_task
@@ -15,7 +16,7 @@ CONNECTION = {"base_url": "http://localhost", "model": "test", "api_key": "key"}
 def fake_request(messages):
     replies = iter(messages)
 
-    def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+    def request(base_url, key, payload, timeout, retries):
         message = next(replies)
         return {"response": {"choices": [{"message": message}]}, "raw_response": json.dumps(message),
                 "duration_seconds": 0.1, "first_content_seconds": None, "attempts": 1}
@@ -77,19 +78,21 @@ class RunnerTests(unittest.TestCase):
     def test_payload_and_fenced_source(self):
         coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
         seen = []
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
-            seen.append((payload, timeout, retries, connect_timeout, read_timeout))
+        def request(base_url, key, payload, timeout, retries):
+            seen.append((payload, timeout, retries))
             return {"response": {"choices": [{"message": {"content": "```python\nprint(1)\n```"},
                                               "finish_reason": "stop"}]},
                     "raw_response": "raw", "duration_seconds": 2, "first_token_seconds": 0.2,
                     "first_content_seconds": 0.4, "attempts": 2}
-        connection = dict(CONNECTION, parameters={"temperature": 0}, timeout=8, retries=3,
-                          connect_timeout=4, read_timeout=5)
+        connection = dict(CONNECTION, parameters={"temperature": 0}, timeout=8)
         result = execute_task(coding, connection, lambda task, source: {"status": "Passed", "reason": None},
                               request=request)
-        self.assertEqual(set(seen[0][0]), {"model", "messages", "stream"})
+        self.assertEqual(set(seen[0][0]), {"model", "messages", "stream", "stream_options"})
         self.assertTrue(seen[0][0]["stream"])
-        self.assertEqual(seen[0][1:], (8, 3, 4, 5))
+        self.assertEqual(seen[0][0]["stream_options"], {"include_usage": True})
+        self.assertGreater(seen[0][1], 0)
+        self.assertLessEqual(seen[0][1], 8)
+        self.assertEqual(seen[0][2], 2)
         self.assertEqual(result["candidate_source"], "print(1)")
         self.assertEqual(result["raw_answer"], "```python\nprint(1)\n```")
         self.assertEqual(result["responses"][0]["raw"], "raw")
@@ -116,7 +119,7 @@ class RunnerTests(unittest.TestCase):
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": content}]))
         self.assertEqual(result["candidate_source"], "print(1)")
         self.assertEqual(result["raw_answer"], content)
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": content}, "finish_reason": "length"}]},
                     "raw_response": "raw", "duration_seconds": 1, "first_content_seconds": None,
                     "attempts": 1}
@@ -129,14 +132,14 @@ class RunnerTests(unittest.TestCase):
         coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
         for reason, expected in (("length", "Truncated Response"), ("content_filter", "Failed"),
                                  ("other", "Failed"), ("tool_calls", "Failed")):
-            def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+            def request(base_url, key, payload, timeout, retries):
                 return {"response": {"choices": [{"message": {"content": "partial"}, "finish_reason": reason}]},
                         "raw_response": "raw", "duration_seconds": 1, "first_content_seconds": None,
                         "attempts": 1}
             result = execute_task(coding, CONNECTION, request=request)
             self.assertEqual(result["status"], expected)
             self.assertEqual(result["raw_answer"], "partial")
-        def malformed(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def malformed(base_url, key, payload, timeout, retries):
             return {"response": {"choices": []}, "raw_response": "raw", "duration_seconds": 1,
                     "first_content_seconds": None, "attempts": 1}
         self.assertEqual(execute_task(coding, CONNECTION, request=malformed)["status"], "Failed")
@@ -158,7 +161,7 @@ class RunnerTests(unittest.TestCase):
                     call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2"),
                     {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]
         requests = []
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             index = len(requests)
             requests.append(payload)
             response = {"choices": [{"message": messages[index]}],
@@ -185,7 +188,7 @@ class RunnerTests(unittest.TestCase):
                     call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2"),
                     {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]
         index = []
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             current = len(index)
             index.append(current)
             response = {"choices": [{"message": messages[current]}]}
@@ -200,7 +203,7 @@ class RunnerTests(unittest.TestCase):
             self.assertIsNone(result["metrics"][field])
 
     def test_retry_keeps_final_usage_but_not_aggregate_usage_or_rates(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
                                  "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5,
                                            "completion_tokens_details": {"reasoning_tokens": 1}},
@@ -222,7 +225,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["conversation"][-1]["content"], "\ud800")
 
     def test_oversized_token_count_is_unknown(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
                                  "usage": {"prompt_tokens": 2, "completion_tokens": 10 ** 400,
                                            "total_tokens": 10 ** 400}},
@@ -236,7 +239,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["responses"][0]["raw"], "raw")
 
     def test_oversized_server_timing_is_ignored(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
                                  "timings": {"predicted_per_second": 10 ** 400}},
                     "raw_response": "raw", "duration_seconds": 1,
@@ -246,7 +249,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(result["metrics"]["server_tokens_per_second"])
 
     def test_response_redaction_is_recorded(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}]},
                     "raw_response": "", "raw_response_redacted": True, "duration_seconds": 1,
                     "first_content_seconds": None, "attempts": 1}
@@ -255,7 +258,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["responses"][0]["raw"], "")
 
     def test_single_response_reports_server_throughput(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
                                  "timings": {"predicted_per_second": 13.5}},
                     "raw_response": "raw", "duration_seconds": 1, "first_content_seconds": None,
@@ -265,7 +268,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["responses"][0]["server_tokens_per_second"], 13.5)
 
     def test_missing_first_token_disables_client_throughput(self):
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
                                  "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}},
                     "raw_response": "raw", "duration_seconds": 1, "first_content_seconds": 0.2,
@@ -290,21 +293,100 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((result["status"], result["reason"]), ("Failed", "response_too_large"))
 
     def test_only_explicit_backend_tool_evidence_is_unsupported(self):
-        def unsupported(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def unsupported(base_url, key, payload, timeout, retries):
             raise APIError("safe", attempts=1, reason="unsupported_tool_calling")
         result = execute_task(TOOL, CONNECTION, request=unsupported)
         self.assertEqual((result["status"], result["reason"]),
                          ("Unsupported", "backend_tool_calling_unsupported"))
         result = execute_task(REVIEW, CONNECTION, request=unsupported)
         self.assertEqual(result["status"], "API Error")
-        def ordinary_error(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def ordinary_error(base_url, key, payload, timeout, retries):
             raise APIError("safe", attempts=1, reason="http_error")
         result = execute_task(TOOL, CONNECTION, request=ordinary_error)
         self.assertEqual((result["status"], result["reason"]), ("API Error", "http_error"))
 
+    def test_stream_options_fallback_is_cached_across_tasks(self):
+        connection = dict(CONNECTION, timeout=10)
+        requests = []
+        clock = [100.0]
+        def request(base_url, key, payload, timeout, retries):
+            requests.append((dict(payload), timeout, retries))
+            if len(requests) == 1:
+                clock[0] += 3
+                raise APIError("unsupported", attempts=1, reason="unsupported_stream_options")
+            return {"response": {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}]},
+                    "raw_response": "raw", "duration_seconds": 1, "first_token_seconds": 0.1,
+                    "first_content_seconds": 0.2, "attempts": 1}
+        with patch("llm_coding_bench.runner.time.monotonic", side_effect=lambda: clock[0]):
+            first = execute_task(REVIEW, connection, request=request)
+            second = execute_task(REVIEW, connection, request=request)
+        self.assertEqual((first["status"], second["status"]), ("Passed", "Passed"))
+        self.assertEqual(requests[0][0]["stream_options"], {"include_usage": True})
+        self.assertNotIn("stream_options", requests[1][0])
+        self.assertNotIn("stream_options", requests[2][0])
+        self.assertEqual((requests[0][1:], requests[1][1:]), ((10, 2), (7, 1)))
+        self.assertEqual(first["metrics"]["request_count"], 1)
+        self.assertEqual(first["metrics"]["request_attempts"], 2)
+        self.assertEqual(first["metrics"]["api_duration_seconds"], 4)
+        self.assertEqual(first["responses"][0]["first_token_seconds"], 3.1)
+        self.assertEqual(first["requests"][0]["reason"], "unsupported_stream_options")
+        self.assertTrue(first["requests"][1]["stream_options_fallback"])
+        self.assertFalse(second["requests"][0]["stream_options_fallback"])
+
+    def test_fallback_does_not_exceed_budget_or_attempt_limit(self):
+        for elapsed, attempts, expected in ((10, 1, "total_timeout"),
+                                             (1, 3, "unsupported_stream_options")):
+            connection = dict(CONNECTION, timeout=10)
+            clock = [0.0]
+            seen = []
+            def request(base_url, key, payload, timeout, retries):
+                seen.append(payload)
+                clock[0] += elapsed
+                raise APIError("unsupported", attempts=attempts, reason="unsupported_stream_options")
+            with patch("llm_coding_bench.runner.time.monotonic", side_effect=lambda: clock[0]):
+                result = execute_task(REVIEW, connection, request=request)
+            self.assertEqual(result["reason"], expected)
+            self.assertEqual(result["metrics"]["request_attempts"], attempts)
+            self.assertEqual(len(seen), 1)
+            self.assertFalse(connection["stream_options_supported"])
+
+    def test_tool_rounds_get_independent_budgets_and_share_fallback_state(self):
+        clock = [0.0]
+        seen = []
+        messages = [call("get_inventory", {"sku": "MUG-7"}, "1"),
+                    call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2"),
+                    {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]
+        def request(base_url, key, payload, timeout, retries):
+            seen.append((dict(payload), timeout, retries))
+            clock[0] += 2
+            if len(seen) == 1:
+                raise APIError("unsupported", attempts=1, reason="unsupported_stream_options")
+            return {"response": {"choices": [{"message": messages[len(seen) - 2]}]},
+                    "raw_response": "raw", "duration_seconds": 2,
+                    "first_content_seconds": None, "attempts": 1}
+        with patch("llm_coding_bench.runner.time.monotonic", side_effect=lambda: clock[0]):
+            result = execute_task(TOOL, dict(CONNECTION, timeout=10), request=request)
+        self.assertEqual(result["status"], "Passed")
+        self.assertEqual([(item[1], item[2]) for item in seen], [(10, 2), (8, 1), (10, 2), (10, 2)])
+        self.assertTrue(all("stream_options" not in item[0] for item in seen[1:]))
+        self.assertEqual((result["metrics"]["request_count"], result["metrics"]["request_attempts"]), (3, 4))
+
+    def test_fallback_failure_accounts_for_both_calls(self):
+        seen = []
+        def request(base_url, key, payload, timeout, retries):
+            seen.append(dict(payload))
+            if len(seen) == 1:
+                raise APIError("unsupported", attempts=1, reason="unsupported_stream_options")
+            raise APIError("failed", attempts=2, reason="transport_error")
+        result = execute_task(REVIEW, dict(CONNECTION), request=request)
+        self.assertEqual((result["status"], result["reason"]), ("API Error", "transport_error"))
+        self.assertEqual(result["metrics"]["request_attempts"], 3)
+        self.assertEqual(result["metrics"]["request_count"], 1)
+        self.assertEqual([item["attempts"] for item in result["requests"]], [1, 2])
+
     def test_api_error_is_safe_and_not_retried_by_runner(self):
         attempts = []
-        def request(base_url, key, payload, timeout, retries, *, connect_timeout, read_timeout):
+        def request(base_url, key, payload, timeout, retries):
             attempts.append(1)
             raise APIError("model_error", attempts=2)
         result = execute_task(REVIEW, CONNECTION, request=request)

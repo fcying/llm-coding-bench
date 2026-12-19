@@ -4,24 +4,36 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  PYTHONPATH: src
+
 jobs:
   unittest:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - name: Unit tests
-        env:
-          PYTHONPATH: src
         run: python -m unittest discover -s tests
+      - name: Require a Linux Docker daemon
+        if: runner.os == 'Linux'
+        run: test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Docker references and mutants
+        if: runner.os == 'Linux'
+        env:
+          LCB_DOCKER_FULL: '1'
+        run: python -m unittest discover -s tests -p 'test_dataset.py'
       - name: Docker integration
         if: runner.os == 'Linux'
         env:
-          PYTHONPATH: src
           LCB_DOCKER_INTEGRATION: '1'
         run: python -m unittest discover -s tests -p 'test_*integration.py'

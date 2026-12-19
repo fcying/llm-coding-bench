@@ -72,8 +72,8 @@ def score_groups(tasks):
             "overall": summarize(tasks)}
 
 
-def score_details(tasks, repeat):
-    """Report independent breakdowns and per-repeat statistics."""
+def score_details(tasks):
+    """Report independent breakdowns and review and tool metrics."""
     breakdowns = {}
     for field in ("language", "category", "difficulty"):
         names = sorted({item[field] for item in tasks if field in item})
@@ -93,27 +93,7 @@ def score_details(tasks, repeat):
     for name, key in (("selection_rate", "correct_tool"), ("argument_rate", "correct_arguments"),
                       ("call_success_rate", "successful_calls")):
         tool[name] = tool[key] / tool["calls"] if tool["calls"] else None
-    by_task = {}
-    for task_id in sorted({item["id"] for item in tasks}):
-        items = [item for item in tasks if item["id"] == task_id]
-        summary = summarize(items)
-        if summary["unresolved"]:
-            summary["all_passed"] = None
-        else:
-            summary["all_passed"] = summary["passed"] == summary["total"]
-        by_task[task_id] = summary
-    rounds = [score_groups([item for item in tasks if item.get("repeat_index") == index])
-              for index in range(repeat)]
-    aggregates = {}
-    for group in ("coding", "tool_calling", "overall"):
-        values = [item[group]["percent"] for item in rounds]
-        if not values or any(value is None for value in values):
-            aggregates[group] = None
-        else:
-            aggregates[group] = {"mean": statistics.fmean(values), "stddev": statistics.pstdev(values),
-                                 "min": min(values), "max": max(values)}
-    return {"breakdowns": breakdowns, "review": review, "tool_calling": tool,
-            "repeats": {"per_round": rounds, "statistics": aggregates, "per_task": by_task}}
+    return {"breakdowns": breakdowns, "review": review, "tool_calling": tool}
 
 
 def performance_totals(tasks):
@@ -180,10 +160,25 @@ def _number(value):
 
 def report(result):
     """Summarize this run without embedding responses or comparing runs."""
-    lines = ["# Benchmark result", "", f"Model: `{_cell(result['model']['id'])}`",
-             f"Dataset: `{_cell(result['dataset']['sha256'])}`"]
+    model = result["model"]
+    dataset = result["dataset"]
+    filters = result.get("filters", {})
+    lines = ["# Benchmark result", "", f"Model: `{_cell(model['id'])}`",
+             f"API: `{_cell(model.get('base_url'))}`",
+             f"Dataset: `{_cell(dataset['sha256'])}`",
+             f"Run mode: `{_cell(result.get('mode'))}`",
+             f"Status: **{_cell(result.get('status'))}**",
+             f"Language filter: `{_cell(filters.get('language'))}`",
+             f"Task filter: `{_cell(filters.get('task'))}`"]
     if result.get("label"):
         lines.append(f"Label: `{_cell(result['label'])}`")
+    docker = result.get("environment", {}).get("docker") or {}
+    lines.extend(["", "## Environment", "", "| Metric | Value |", "| --- | --- |"])
+    for label, key in (("Docker build hash", "build_hash"), ("Docker image ID", "image_id"),
+                       ("Base image digest", "base_digest")):
+        lines.append(f"| {label} | {_cell(docker.get(key))} |")
+    for name, version in sorted(docker.get("toolchains", {}).items()):
+        lines.append(f"| {_cell(name)} | {_cell(version)} |")
     lines.extend(["", "## Scores", "", "| Group | Score |", "| --- | ---: |"])
     for group, value in result["scores"].items():
         lines.append(f"| {_cell(group)} | {_score_text(value)} |")
@@ -201,12 +196,11 @@ def report(result):
                 "mean_client_tokens_per_second", "client_tokens_per_second_observed", "mean_server_tokens_per_second",
                 "server_tokens_per_second_observed"):
         lines.append(f"| {key} | {_number(totals.get(key))} |")
-    lines.extend(["", "## Tasks", "", "| Task | Repeat | Status | Reason | Duration (s) | Client tokens/s |",
-                  "| --- | ---: | --- | --- | ---: | ---: |"])
+    lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Duration (s) | Client tokens/s |",
+                  "| --- | --- | --- | ---: | ---: |"])
     for task in result["tasks"]:
         metrics = task.get("metrics", {})
-        lines.append(f"| {_cell(task['id'])} | {task.get('repeat_index', 0) + 1} | "
-                     f"{_cell(task['status'])} | {_cell(task.get('reason'))} | "
+        lines.append(f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cell(task.get('reason'))} | "
                      f"{_number(metrics.get('task_completion_seconds'))} | "
                      f"{_number(metrics.get('client_tokens_per_second'))} |")
     lines.extend(["", "Client throughput includes network and protocol overhead.", ""])

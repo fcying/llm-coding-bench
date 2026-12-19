@@ -49,11 +49,10 @@ class Phase3DatasetTests(unittest.TestCase):
         self.assertEqual(len(tools), 10)
         self.assertEqual(Counter(task["difficulty"] for task in tools), {"easy": 2, "medium": 5, "hard": 3})
         self.assertEqual(len(select_tasks(self.manifest, self.tasks, "smoke")), 6)
-        self.assertEqual(len(select_tasks(self.manifest, self.tasks, "quick")), 13)
         self.assertEqual(len(select_tasks(self.manifest, self.tasks, "full", language="go")), 10)
-        self.assertEqual(len(select_tasks(self.manifest, self.tasks, "full", category="review")), 10)
+        self.assertEqual(len(select_tasks(self.manifest, self.tasks, "full", task_id="go-reverse-words")), 1)
         with self.assertRaises(ValueError):
-            select_tasks(self.manifest, self.tasks, "smoke", task_ids=["not-a-task"])
+            select_tasks(self.manifest, self.tasks, "full", task_id="not-a-task")
 
     def test_coding_fixtures_and_review_ids(self):
         for task in self.tasks:

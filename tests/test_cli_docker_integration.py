@@ -46,13 +46,16 @@ class DockerCliIntegrationTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update({"BENCH_MODEL": "fixture-not-a-model", "BENCH_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
                             "BENCH_API_KEY": ""})
-                command = [sys.executable, str(ROOT / "run.py"), "--dataset", str(ROOT / "benchmarks"),
-                           "--task", "python-clamp-sum"]
+                command = [sys.executable, str(ROOT / "run.py"), "--task", "python-clamp-sum"]
                 completed = subprocess.run(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
                 self.assertEqual(completed.returncode, 0, (completed.stdout, completed.stderr))
                 files = list((Path(temp) / "results").glob("*.json"))
                 self.assertEqual(len(files), 1)
                 result = json.loads(files[0].read_text())
+                self.assertEqual(result["mode"], "python-clamp-sum")
+                self.assertEqual(result["status"], "Complete")
+                self.assertEqual(result["filters"], {"language": None, "task": "python-clamp-sum"})
+                self.assertEqual(len(result["tasks"]), 1)
                 task = result["tasks"][0]
                 self.assertEqual(task["status"], "Passed")
                 self.assertEqual(task["execution"]["passed"], task["execution"]["total"])
@@ -60,7 +63,12 @@ class DockerCliIntegrationTests(unittest.TestCase):
                 self.assertTrue(files[0].with_suffix(".md").exists())
                 self.assertEqual(len(requests), 1)
                 self.assertIsNone(requests[0][1])
-                self.assertEqual(set(requests[0][0]), {"model", "messages", "stream"})
+                self.assertEqual(set(requests[0][0]), {"model", "messages", "stream", "stream_options"})
+                self.assertTrue(requests[0][0]["stream"])
+                self.assertEqual(requests[0][0]["stream_options"], {"include_usage": True})
+                self.assertEqual(result["performance"]["prompt_tokens"], 20)
+                self.assertEqual(result["performance"]["completion_tokens"], 10)
+                self.assertEqual(result["performance"]["total_tokens"], 30)
         finally:
             server.shutdown()
             server.server_close()

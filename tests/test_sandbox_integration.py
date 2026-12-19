@@ -59,11 +59,46 @@ open(p, "w").close()
         self.assertEqual(result.status, "ok", result.error)
         self.assertEqual([case.stdout for case in result.cases], ["one\n", "two\n"])
 
+    def test_compiled_languages_multiple_cases(self):
+        programs = {
+            "c": '#include <stdio.h>\nint main(void) { int n; scanf("%d", &n); printf("%d\\n", n); }\n',
+            "go": 'package main\nimport "fmt"\nfunc main(){var n int; fmt.Scan(&n); fmt.Println(n)}\n',
+            "typescript": 'declare function require(name: string): any;\nconsole.log(require("fs").readFileSync(0, "utf8").trim());\n',
+        }
+        for language, source in programs.items():
+            with self.subTest(language=language):
+                result = self.run_code(source, language, ["1\n", "2\n"], memory_mib=1024)
+                self.assertEqual(result.status, "ok", result.error + result.compile_stderr)
+                self.assertEqual([case.stdout for case in result.cases], ["1\n", "2\n"])
+
+    def test_compiled_cases_are_isolated_and_compiled_once(self):
+        source = '''#include <stdio.h>
+int main(void) {
+    FILE *f = fopen("/tmp/marker", "r");
+    if (f) { puts("dirty"); fclose(f); }
+    else { char s[16]; fgets(s, sizeof s, stdin); fputs(s, stdout); }
+    f = fopen("/tmp/marker", "w"); if (f) fclose(f);
+    return 0;
+}
+'''
+        execute = sandbox._exec
+        compiles = []
+        def record(container, command, data, timeout, **kwargs):
+            if command[0] == "gcc":
+                compiles.append(command)
+            return execute(container, command, data, timeout, **kwargs)
+        with patch.object(sandbox, "_exec", side_effect=record):
+            result = self.run_code(source, "c", ["one\n", "two\n"])
+        self.assertEqual(result.status, "ok", result.error + result.compile_stderr)
+        self.assertEqual([case.stdout for case in result.cases], ["one\n", "two\n"])
+        self.assertEqual(len(compiles), 1)
+
     def test_network_nonroot_and_readonly_root(self):
         source = '''import os
+import socket
 print(os.geteuid() != 0)
 print(bool(os.statvfs('/').f_flag & os.ST_RDONLY))
-print(sorted(os.listdir('/sys/class/net')) == ['lo'])
+print([name for _, name in socket.if_nameindex()] == ['lo'])
 '''
         result = self.run_code(source, "python")
         self.assertEqual(result.status, "ok", result.error)
