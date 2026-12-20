@@ -18,24 +18,32 @@ static void snapshot(unsigned tick, const char *image) {
     }
 }
 
-static void drain(unsigned n) {
+static void copy(unsigned n) {
     if (n > used) n = used;
     unsigned head = (next + CAP - used) % CAP;
     if (!n) putchar('-');
     for (unsigned i = 0; i < n; ++i) putchar(slots[(head + i) % CAP]);
-    used -= n;
     printf(" %u\n", lost);
     lost = 0;
+}
+
+static void done(unsigned n) {
+    // Only overwrites can advance the head between COPY and DONE.
+    if (n > lost) used -= n - lost;
 }
 
 int main(void) {
     char cmd[5], image[7];
     unsigned n;
-    while (scanf("%4s%u", cmd, &n) == 2) {
+    for (;;) {
+        int read = scanf("%4s%u", cmd, &n);
+        if (read != 2) break;
         if (!strcmp(cmd, "DMA")) {
-            if (scanf("%6s", image) != 1) return 1;
+            read = scanf("%6s", image);
+            if (read != 1) return 1;
             snapshot(n, image);
-        } else drain(n);
+        } else if (!strcmp(cmd, "COPY")) copy(n);
+        else done(n);
     }
     return 0;
 }

@@ -5,40 +5,56 @@
       "expected": ""
     },
     {
-      "input": "console 00ff0D0a\nconsole a55A0000\nconsole -\nconsole 01\n",
-      "expected": "console:00FF0D0A\nconsole:A55A0000\nconsole:01\n"
+      "input": "console 00ff0D0a\nconsole a55A0000\nconsole -\nconsole 01\nconsole YES 1\nconsole -\n",
+      "expected": "console:0:00FF0D0A\nconsole:0:A55A0000\nconsole:0:01\n"
     },
     {
-      "input": "probe ffa5\nmeter A55A01\nprobe 5a02a5\nconsole A5\nmeter 7e7f\nprobe 5aFDa55a0000\n",
-      "expected": "console:A5\nmeter:7E\nprobe:A55A\nprobe:\n"
+      "input": "probe ffa5\nmeter A55A01\nprobe 5a02a5\nconsole A5\nmeter 7e7f\nprobe 5aFDa55a0000\nprobe YES 1\nmeter NO 2\nconsole ff\nprobe YES 2\nmeter YES 1\n",
+      "expected": "console:0:A5\nmeter:1:7E\nprobe:2:A55A\nconsole:0:FF\nprobe:3:\n"
     },
     {
-      "input": "meter A55A0310203003a55a040102030400A55A0000\nprobe a55a08010203040506070800\nprobe A55A0901020304050607080908a55a01FFFE\n",
-      "expected": "meter:102030\nmeter:\nprobe:0102030405060708\nprobe:FF\n"
+      "input": "meter A55A0310203003a55a040102030400A55A0000\nprobe a55a08010203040506070800\nprobe A55A0901020304050607080908a55a01FFFE\nmeter YES 1\nprobe YES 2\n",
+      "expected": "meter:1:102030\nprobe:2:0102030405060708\nmeter:3:\nprobe:4:FF\n"
     },
     {
-      "input": "probe 00a5a55a011110a55a012200A5\nprobe 5A013332\n",
-      "expected": "probe:11\nprobe:33\n"
+      "input": "probe 00a5a55a011110a55a012200A5\nprobe 5A013332\nprobe YES 1\nprobe YES 1\nprobe a55a0000\nprobe NO 2\n",
+      "expected": "probe:1:11\nprobe:2:33\nprobe:3:\n"
     },
     {
-      "input": "probe A55A05A55A01666700A55A014445\n",
-      "expected": "probe:66\nprobe:44\n"
+      "input": "probe A55A05A55A01666700A55A014445\nprobe YES 1\nprobe NO 2\n",
+      "expected": "probe:1:66\nprobe:2:44\n"
     },
     {
       "input": "probe a55a01\nmeter a55a01\nprobe -\nprobe 4243\nmeter 4243\nprobe a55a0000\n",
-      "expected": "meter:42\nprobe:\n"
+      "expected": "meter:1:42\nprobe:2:\n"
     },
     {
-      "input": "probe a55a05a55a016667\nconsole aa\nprobe fa\nmeter A55A03ff\n",
-      "expected": "console:AA\nprobe:A55A016667\n"
+      "input": "probe a55a05a55a016667\nconsole aa\nprobe fa\nprobe a55a014445\nprobe YES 1\nprobe NO 2\n",
+      "expected": "console:0:AA\nprobe:1:A55A016667\nprobe:2:44\n"
     },
     {
-      "input": "meter A55AFFA55A010100\nprobe A55A0300A5\nprobe 5AFC\nprobe A5\n",
-      "expected": "meter:01\nprobe:00A55A\n"
+      "input": "meter A55AFFA55A010100\nprobe A55A0300A5\nprobe 5AFC\nprobe A5\nprobe YES 2\nprobe 5a0000\n",
+      "expected": "meter:1:01\nprobe:2:00A55A\nprobe:3:\n"
     },
     {
       "input": "probe a55a08a55a0000\n",
       "expected": ""
+    },
+    {
+      "input": "probe a55a08a55a0000\nconsole ab\nprobe -\nprobe NO 1\nprobe -\nprobe A55A01FFFE\n",
+      "expected": "console:0:AB\nprobe:1:\nprobe:2:FF\n"
+    },
+    {
+      "input": "probe a55a05a55a016667fa\nprobe a55a01\nprobe -\nprobe 4243a55a08a55a0000\nprobe -\nprobe -\nprobe a55a014445\nconsole 000000000000000000000000\nprobe NO 1\nprobe YES 1\nprobe YES 2\nprobe NO 3\nprobe YES 4\n",
+      "expected": "probe:1:A55A016667\nconsole:0:000000000000000000000000\nprobe:2:66\nprobe:3:\nprobe:4:44\n"
+    },
+    {
+      "input": "meter NO 999\nmeter A55A01A4A5\nmeter 5A014445\nmeter NO 1\nmeter YES 2\nmeter A55A0000A55A0000\nmeter -\nmeter YES 3\nmeter YES 4\n",
+      "expected": "meter:1:A4\nmeter:2:44\nmeter:3:\nmeter:4:\n"
+    },
+    {
+      "input": "meter A55A01A4A5\nmeter NO 1\nmeter 5A014445\n",
+      "expected": "meter:1:A4\nmeter:2:44\n"
     }
   ]
 }

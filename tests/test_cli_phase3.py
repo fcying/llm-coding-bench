@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from llm_coding_bench.api import APIError
-from llm_coding_bench.cli import _configuration, _redact, main
+from llm_coding_bench.cli import _configuration, _redact, load_dataset, main
+from llm_coding_bench.results import dataset_hash
 from llm_coding_bench.sandbox import SandboxError
 
 
@@ -71,7 +72,7 @@ class CliTests(unittest.TestCase):
                 os.environ, {"BENCH_MODEL": "env-model", "BENCH_BASE_URL": "http://env/v1",
                              "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": "9", "OPENAI_API_KEY": "wrong"}, clear=True):
             expected = {"BENCH_MODEL": "env-model", "BENCH_BASE_URL": "http://env/v1",
-                        "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": 600, "BENCH_REASONING": ""}
+                        "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": 600, "BENCH_REASONING": "", "BENCH_LABEL": ""}
             self.assertEqual(_configuration(), expected)
             Path("config.toml").write_text('BENCH_MODEL = "$BENCH_MODEL"\nBENCH_BASE_URL = ""\nBENCH_API_KEY = ""\n')
             self.assertEqual(_configuration(), {**expected, "BENCH_BASE_URL": "", "BENCH_API_KEY": ""})
@@ -80,6 +81,26 @@ class CliTests(unittest.TestCase):
             Path("config.toml").write_text('temperature = 1\n')
             with self.assertRaises(ValueError):
                 _configuration()
+
+    def test_label_precedence_and_omission(self):
+        for setting, flags, expected in (("$BENCH_LABEL", [], "env"), ("Q4", [], "Q4"),
+                                         ("Q4", ["--label", "Q8"], "Q8"), ("Q4", ["--label", ""], None),
+                                         ("", [], None)):
+            with self.subTest(setting=setting, flags=flags), tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
+                    os.environ, {"BENCH_MODEL": "fixture", "BENCH_LABEL": "env"}, clear=True):
+                Path("config.toml").write_text(f'BENCH_LABEL = "{setting}"\n')
+                with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task):
+                    self.assertEqual(main(["--task", "python-review-overlay", *flags]), 0)
+                path = next(Path("results").glob("*.json"))
+                self.assertEqual(json.loads(path.read_text())["label"], expected)
+                report = path.with_suffix(".md").read_text(encoding="utf-8")
+                prefix = "fixture_python-review-overlay_"
+                if expected:
+                    prefix += expected + "_"
+                    self.assertIn(f"Label: `{expected}`", report)
+                else:
+                    self.assertNotIn("Label:", report)
+                self.assertRegex(path.name, rf"^{prefix}\d{{8}}_\d{{6}}\.json$")
 
     def test_reasoning_precedence_and_omission(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
@@ -178,12 +199,16 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result["scores"]["coding"]["total"], 30)
             self.assertEqual(result["scores"]["tool_calling"]["total"], 10)
             self.assertEqual(result["mode"], "full")
-            self.assertEqual(result["dataset"]["version"], "5.0.0")
-            self.assertEqual(result["details"]["breakdowns"]["difficulty"]["expert"]["total"], 8)
+            dataset = Path(__file__).resolve().parents[1] / "benchmarks"
+            manifest, tasks = load_dataset(dataset)
+            experts = sum(task["difficulty"] == "expert" for task in tasks)
+            self.assertEqual(result["dataset"]["version"], manifest["version"])
+            self.assertEqual(result["dataset"]["sha256"], dataset_hash(dataset))
+            self.assertEqual(result["details"]["breakdowns"]["difficulty"]["expert"]["total"], experts)
             report = path.with_suffix(".md").read_text(encoding="utf-8")
-            self.assertIn("Dataset version: `5.0.0`", report)
+            self.assertIn(f"Dataset version: `{manifest['version']}`", report)
             self.assertIn(result["dataset"]["sha256"], report)
-            self.assertIn("| expert | 100.00% (8/8)", report)
+            self.assertIn(f"| expert | 100.00% ({experts}/{experts})", report)
             self.assertIn("| problem_diagnosis | 100.00% (6/6)", report)
             self.assertIn("| context_understanding | 100.00% (3/3)", report)
             self.assertEqual(result["status"], "Complete")

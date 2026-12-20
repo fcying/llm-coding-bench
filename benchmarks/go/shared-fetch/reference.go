@@ -16,8 +16,9 @@ type fetch struct {
 }
 
 type subscription struct {
-	job *fetch
-	box chan string
+	job   *fetch
+	box   chan string
+	moved bool
 }
 
 type service struct {
@@ -52,7 +53,7 @@ func (s *service) handle(f []string) string {
 		}
 		box := make(chan string, 1)
 		j.waiting[id] = box
-		s.subs[id] = subscription{j, box}
+		s.subs[id] = subscription{job: j, box: box}
 		return status + j.id
 	case "FORGET":
 		if s.current[id] == nil {
@@ -70,15 +71,27 @@ func (s *service) handle(f []string) string {
 			s.stop(sub.job)
 		}
 		return "CANCELED"
-	case "FINISH":
+	case "FINISH", "RETRY":
 		j := s.jobs[id]
 		if j == nil || j.ctx.Err() != nil {
 			return "STALE"
 		}
+		target := s.current[j.key]
 		for name, box := range j.waiting {
-			box <- f[2]
-			close(box)
 			delete(j.waiting, name)
+			w := s.subs[name]
+			if f[0] == "RETRY" && target != nil && target != j && !w.moved {
+				w.job, w.moved = target, true
+				s.subs[name] = w
+				target.waiting[name] = box
+				continue
+			}
+			if f[0] == "RETRY" {
+				box <- "ERROR"
+			} else {
+				box <- f[2]
+			}
+			close(box)
 		}
 		s.stop(j)
 		return "SENT"

@@ -5,24 +5,36 @@
       "expected": ""
     },
     {
-      "input": "[]\n[[0,\"frame\",\"a\",{\"delta\":\"late\"}],[0,\"open\",\"a\"],[1,\"frame\",\"a\",{\"delta\":\"hi\"}],[2,\"frame\",\"a\",{\"delta\":\" \",\"usage\":2}],[3,\"frame\",\"a\",{\"done\":true,\"delta\":\"ignored\"}],[4,\"frame\",\"a\",{\"error\":\"late\"}],[4,\"open\",\"b\"]]\n[[0,\"frame\",\"b\",{\"delta\":\"old\"}],[1,\"open\",\"b\"],[2,\"frame\",\"b\",{\"error\":\"quota\",\"done\":true,\"delta\":\"ok\"}],[9,\"tick\"]]\n",
+      "input": "[]\n[[0,\"frame\",\"a\",{\"delta\":\"late\"}],[0,\"open\",\"a\",{}],[1,\"frame\",\"a\",{\"delta\":\"hi\"}],[2,\"frame\",\"a\",{\"delta\":\" \",\"usage\":2}],[3,\"frame\",\"a\",{\"done\":true,\"delta\":\"ignored\"}],[4,\"frame\",\"a\",{\"error\":\"late\"}],[4,\"open\",\"b\",{}]]\n[[0,\"frame\",\"b\",{\"delta\":\"old\"}],[1,\"open\",\"b\",{}],[2,\"frame\",\"b\",{\"error\":\"quota\",\"done\":true,\"delta\":\"ok\"}],[9,\"tick\"]]\n",
       "expected": "[]\n[[1,\"a\",\"text\",\"hi\"],[2,\"a\",\"text\",\" \"],[3,\"a\",\"done\",null]]\n[[2,\"b\",\"error\",\"quota\"]]\n"
     },
     {
-      "input": "[[2,\"open\",\"a\"],[3,\"frame\",\"a\",{\"ping\":true}],[5,\"frame\",\"a\",{\"delta\":\"\"}],[6,\"frame\",\"a\",{\"usage\":5}],[7,\"frame\",\"a\",{\"delta\":\"too late\"}],[7,\"open\",\"a\"],[7,\"frame\",\"a\",{\"delta\":\"x\"}],[8,\"frame\",\"a\",{\"delta\":\"\"}],[10,\"frame\",\"a\",{\"done\":true}],[19,\"tick\"]]\n",
+      "input": "[[2,\"open\",\"a\",{}],[3,\"frame\",\"a\",{\"ping\":true}],[5,\"frame\",\"a\",{\"delta\":\"\"}],[6,\"frame\",\"a\",{\"usage\":5}],[7,\"frame\",\"a\",{\"delta\":\"too late\"}],[7,\"open\",\"a\",{}],[7,\"frame\",\"a\",{\"delta\":\"x\"}],[8,\"frame\",\"a\",{\"delta\":\"\"}],[10,\"frame\",\"a\",{\"done\":true}],[19,\"tick\"]]\n",
       "expected": "[[7,\"a\",\"idle\",\"first\"],[7,\"a\",\"text\",\"x\"],[10,\"a\",\"idle\",\"next\"]]\n"
     },
     {
-      "input": "[[0,\"open\",\"z\"],[0,\"open\",\"a\"],[1,\"open\",\"m\"],[2,\"frame\",\"m\",{\"delta\":\"one\"}],[2,\"open\",\"z\"],[2,\"open\",\"b\"],[3,\"frame\",\"b\",{\"delta\":\"two\"}],[4,\"frame\",\"z\",{\"ping\":true}],[9,\"tick\"]]\n",
+      "input": "[[0,\"open\",\"z\",{}],[0,\"open\",\"a\",{}],[1,\"open\",\"m\",{}],[2,\"frame\",\"m\",{\"delta\":\"one\"}],[2,\"open\",\"z\",{}],[2,\"open\",\"b\",{}],[3,\"frame\",\"b\",{\"delta\":\"two\"}],[4,\"frame\",\"z\",{\"ping\":true}],[9,\"tick\"]]\n",
       "expected": "[[2,\"m\",\"text\",\"one\"],[3,\"b\",\"text\",\"two\"],[5,\"z\",\"idle\",\"first\"],[5,\"a\",\"idle\",\"first\"],[5,\"m\",\"idle\",\"next\"],[6,\"b\",\"idle\",\"next\"]]\n"
     },
     {
-      "input": "[[0,\"open\",\"b\"],[0,\"open\",\"c\"],[0,\"open\",\"a\"],[1,\"frame\",\"a\",{\"delta\":\"go\"}],[1,\"frame\",\"b\",{\"done\":true}],[1,\"open\",\"b\"],[2,\"frame\",\"b\",{\"delta\":\" \"}],[8,\"open\",\"a\"],[9,\"frame\",\"a\",{\"delta\":\"again\"}],[11,\"frame\",\"a\",{\"delta\":\"!\"}],[12,\"tick\"],[13,\"frame\",\"a\",{\"done\":true}]]\n",
+      "input": "[[0,\"open\",\"b\",{}],[0,\"open\",\"c\",{}],[0,\"open\",\"a\",{}],[1,\"frame\",\"a\",{\"delta\":\"go\"}],[1,\"frame\",\"b\",{\"done\":true}],[1,\"open\",\"b\",{}],[2,\"frame\",\"b\",{\"delta\":\" \"}],[8,\"open\",\"a\",{}],[9,\"frame\",\"a\",{\"delta\":\"again\"}],[11,\"frame\",\"a\",{\"delta\":\"!\"}],[12,\"tick\"],[13,\"frame\",\"a\",{\"done\":true}]]\n",
       "expected": "[[1,\"a\",\"text\",\"go\"],[1,\"b\",\"done\",null],[2,\"b\",\"text\",\" \"],[4,\"a\",\"idle\",\"next\"],[5,\"c\",\"idle\",\"first\"],[5,\"b\",\"idle\",\"next\"],[9,\"a\",\"text\",\"again\"],[11,\"a\",\"text\",\"!\"],[13,\"a\",\"done\",null]]\n"
     },
     {
-      "input": "[[0,\"open\",\"s\"],[2,\"frame\",\"s\",{\"delta\":\"a\"}],[4,\"frame\",\"s\",{\"delta\":\" \"}],[6,\"frame\",\"s\",{\"delta\":\"\",\"done\":false}],[6,\"open\",\"t\"],[7,\"frame\",\"t\",{\"error\":\"\"}],[7,\"open\",\"s\"],[8,\"tick\"]]\n",
+      "input": "[[0,\"open\",\"s\",{}],[2,\"frame\",\"s\",{\"delta\":\"a\"}],[4,\"frame\",\"s\",{\"delta\":\" \"}],[6,\"frame\",\"s\",{\"delta\":\"\",\"done\":false}],[6,\"open\",\"t\",{}],[7,\"frame\",\"t\",{\"error\":\"\"}],[7,\"open\",\"s\",{}],[8,\"tick\"]]\n",
       "expected": "[[2,\"s\",\"text\",\"a\"],[4,\"s\",\"text\",\" \"],[7,\"s\",\"idle\",\"next\"],[7,\"t\",\"error\",\"\"]]\n"
+    },
+    {
+      "input": "[[0,\"config\",\"*\",{\"first\":2,\"next\":8}],[0,\"config\",\"z\",{\"first\":0,\"next\":1}],[0,\"open\",\"z\",{\"next\":null}],[1,\"open\",\"m\",{}],[1,\"open\",\"p\",{\"first\":null}],[3,\"open\",\"z\",{\"first\":2,\"next\":0}],[8,\"frame\",\"z\",{\"delta\":\" \"}],[9,\"config\",\"z\",{}],[15,\"tick\"]]\n[[0,\"config\",\"*\",{\"first\":1,\"next\":1}],[0,\"config\",\"x\",{\"first\":3,\"next\":0}],[0,\"open\",\"x\",{}],[2,\"frame\",\"x\",{\"delta\":\"x\"}],[3,\"config\",\"x\",{\"first\":0}],[9,\"frame\",\"x\",{\"delta\":\"y\"}],[10,\"tick\"]]\n",
+      "expected": "[[3,\"m\",\"idle\",\"first\"],[6,\"p\",\"idle\",\"first\"],[8,\"z\",\"text\",\" \"],[11,\"z\",\"idle\",\"next\"]]\n[[2,\"x\",\"text\",\"x\"],[9,\"x\",\"text\",\"y\"],[10,\"x\",\"idle\",\"next\"]]\n"
+    },
+    {
+      "input": "[[0,\"open\",\"z\",{\"first\":0}],[1,\"config\",\"*\",{\"next\":2}],[3,\"open\",\"z\",{\"next\":9}],[6,\"frame\",\"z\",{\"delta\":\"x\"}],[7,\"config\",\"*\",{\"next\":7}],[7,\"frame\",\"z\",{\"usage\":3}],[8,\"config\",\"z\",{\"next\":0}],[8,\"open\",\"z\",{}],[8,\"frame\",\"z\",{\"delta\":\"y\"}],[10,\"frame\",\"z\",{\"error\":\"\",\"done\":true,\"delta\":\"exit\"}],[11,\"open\",\"z\",{\"next\":1}],[12,\"frame\",\"z\",{\"delta\":\"z\"}],[13,\"tick\"]]\n[[0,\"config\",\"*\",{\"first\":1}],[0,\"config\",\"a\",{\"first\":2}],[0,\"open\",\"a\",{\"first\":4}],[2,\"config\",\"a\",{}],[3,\"open\",\"b\",{}],[5,\"tick\"]]\n",
+      "expected": "[[6,\"z\",\"text\",\"x\"],[8,\"z\",\"idle\",\"next\"],[8,\"z\",\"text\",\"y\"],[10,\"z\",\"error\",\"\"],[12,\"z\",\"text\",\"z\"],[13,\"z\",\"idle\",\"next\"]]\n[[4,\"a\",\"idle\",\"first\"],[4,\"b\",\"idle\",\"first\"]]\n"
+    },
+    {
+      "input": "[[0,\"open\",\"z\",{}],[0,\"open\",\"a\",{}],[2,\"frame\",\"z\",{\"delta\":\"x\"}],[5,\"tick\"]]\n",
+      "expected": "[[2,\"z\",\"text\",\"x\"],[5,\"z\",\"idle\",\"next\"],[5,\"a\",\"idle\",\"first\"]]\n"
     }
   ]
 }

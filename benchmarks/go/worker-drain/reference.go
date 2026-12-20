@@ -11,36 +11,53 @@ import (
 type job struct {
 	id, key                  string
 	deadline, ready, attempt int
-	running, retired         bool
+	retired                  bool
 }
 
 type pool struct {
-	now, busy int
-	order     []*job
-	byID      map[string]*job
+	now, ticket int
+	order       []*job
+	byID        map[string]*job
+	running     map[int][]*job
 }
 
 func (p *pool) dispatch() {
 	blocked := make(map[string]bool)
-	for _, j := range p.order {
-		if p.busy == 2 {
+	for _, batch := range p.running {
+		blocked[batch[0].key] = true
+	}
+	for i, head := range p.order {
+		if len(p.running) == 2 {
 			return
 		}
-		if j.retired && !j.running {
+		if head.retired || blocked[head.key] {
 			continue
 		}
-		if blocked[j.key] {
+		blocked[head.key] = true
+		if head.ready > p.now {
 			continue
 		}
-		blocked[j.key] = true
-		if j.running || j.ready > p.now {
-			continue
+		p.ticket++
+		fmt.Printf(" S%d:", p.ticket)
+		var batch []*job
+		for _, j := range p.order[i:] {
+			if j.key != head.key || j.retired {
+				continue
+			}
+			if j.ready > p.now || len(batch) == 3 {
+				break
+			}
+			j.attempt++
+			batch = append(batch, j)
+			fmt.Print(j.id)
 		}
-		j.attempt++
-		j.running = true
-		p.busy++
-		fmt.Printf(" S%s%d", j.id, j.attempt)
+		p.running[p.ticket] = batch
 	}
+}
+
+func number(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 func (p *pool) apply(f []string) {
@@ -51,8 +68,7 @@ func (p *pool) apply(f []string) {
 			fmt.Print("DUP")
 			return
 		}
-		ttl, _ := strconv.Atoi(f[3])
-		j = &job{id: f[1], key: f[2], deadline: p.now + ttl}
+		j = &job{id: f[1], key: f[2], deadline: p.now + number(f[3])}
 		p.byID[j.id] = j
 		p.order = append(p.order, j)
 		fmt.Print("ADD")
@@ -64,8 +80,7 @@ func (p *pool) apply(f []string) {
 		j.retired = true
 		fmt.Print("CANCEL")
 	case "TICK":
-		delta, _ := strconv.Atoi(f[1])
-		p.now += delta
+		p.now += number(f[1])
 		fmt.Print("TICK")
 		for _, item := range p.order {
 			if !item.retired && item.deadline <= p.now {
@@ -74,31 +89,34 @@ func (p *pool) apply(f []string) {
 			}
 		}
 	case "END":
-		attempt, _ := strconv.Atoi(f[2])
-		if j == nil || !j.running || j.attempt != attempt {
+		ticket, n := number(f[1]), number(f[2])
+		batch := p.running[ticket]
+		if batch == nil {
 			fmt.Print("STALE")
 			return
 		}
-		j.running = false
-		p.busy--
-		switch {
-		case j.retired:
-			fmt.Print("DRAIN")
-		case f[3] == "OK":
-			j.retired = true
-			fmt.Print("DONE")
-		case attempt == 1:
-			j.ready = p.now + 2
-			fmt.Print("RETRY")
-		default:
-			j.retired = true
-			fmt.Print("FAILED")
+		delete(p.running, ticket)
+		fmt.Print("END")
+		for i, item := range batch {
+			switch {
+			case item.retired:
+				fmt.Print(" D", item.id)
+			case i < n:
+				item.retired = true
+				fmt.Print(" OK", item.id)
+			case item.attempt == 2:
+				item.retired = true
+				fmt.Print(" F", item.id)
+			default:
+				item.ready = p.now + 2
+				fmt.Print(" R", item.id)
+			}
 		}
 	}
 }
 
 func main() {
-	p := pool{byID: make(map[string]*job)}
+	p := pool{byID: make(map[string]*job), running: make(map[int][]*job)}
 	s := bufio.NewScanner(os.Stdin)
 	for s.Scan() {
 		p.apply(strings.Fields(s.Text()))

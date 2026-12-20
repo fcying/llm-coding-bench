@@ -96,7 +96,8 @@ class AgentSkillTests(unittest.TestCase):
         self.assertEqual(review["progress"], "2/3")
         self.assertNotIn("00ea19c", review["prompt"])
         self.assertNotIn("answer_ids", review["prompt"])
-        diagnosis = self.submit(review, '{"selected_ids":["D","B"]}')
+        correct = self.tasks[review["task"]]["review"]["answer_ids"]
+        diagnosis = self.submit(review, json.dumps({"selected_ids": correct}))
         self.assertEqual(diagnosis["progress"], "3/3")
         summary = self.submit(diagnosis, '{}')
         self.assertTrue(summary["done"])

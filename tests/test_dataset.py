@@ -7,7 +7,6 @@ from collections import Counter
 from pathlib import Path
 
 from llm_coding_bench.cli import load_dataset, select_tasks
-from llm_coding_bench.results import dataset_hash
 from llm_coding_bench.runner import execute_task
 from llm_coding_bench.sandbox import ensure_image, run_candidate
 from llm_coding_bench.scoring import output_matches
@@ -34,10 +33,7 @@ class DatasetTests(unittest.TestCase):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "5.0.0")
-        # Last 4.0.0 dataset, LF checkout.
-        self.assertNotEqual(dataset_hash(DATASET),
-                            "sha256:750a43d486edda84d0a93f8d9095ec31c2cc011ff4211cdb67a9ab7309516591")
+        self.assertEqual(self.manifest["version"], "6.0.0")
         full = select_tasks(self.manifest, self.tasks, "full")
         self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)
@@ -46,7 +42,7 @@ class DatasetTests(unittest.TestCase):
                 tasks = select_tasks(self.manifest, full, language.lower(), language=language.lower())
                 self.assertEqual({t["language"] for t in tasks}, {language})
                 self.assertEqual(Counter(t["difficulty"] for t in tasks),
-                                 {"easy": 1, "medium": 3, "hard": 4, "expert": 2})
+                                 {"easy": 1, "medium": 2, "hard": 3, "expert": 4})
                 categories = {"code_generation": 2, "bugfix": 2, "review": 2, "instruction_following": 1,
                               "context_understanding": 1, "problem_diagnosis": 2}
                 if language == "JSON":
@@ -123,6 +119,10 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(len(set(answer["evidence"])), len(answer["evidence"]))
                 reordered = dict(answer, evidence=list(reversed(answer["evidence"])))
                 self.assertEqual(self.evaluate_answer(task, reordered)["status"], "Passed")
+                for evidence in answer["evidence"]:
+                    remaining = [key for key in answer["evidence"] if key != evidence]
+                    omitted = dict(answer, evidence=remaining)
+                    self.assertEqual(self.evaluate_answer(task, omitted)["reason"], "incorrect_evidence")
                 reasons = set()
                 for faulty in diagnosis["faulty_answers"]:
                     result = self.evaluate_answer(task, faulty)
@@ -139,6 +139,7 @@ class DatasetTests(unittest.TestCase):
                 ids = [item["id"] for item in review["candidates"]]
                 correct = review["answer_ids"]
                 self.assertEqual(len(set(ids)), len(ids))
+                self.assertEqual(len(correct), len(set(correct)))
                 self.assertGreaterEqual(len(set(correct)), 2)
                 self.assertLess(set(correct), set(ids))
                 self.assertGreaterEqual(len(review["faulty_answers"]), 2)
@@ -148,6 +149,10 @@ class DatasetTests(unittest.TestCase):
                 self.assertTrue(all(r["status"] == "Failed" for r in results[1:]))
                 self.assertTrue(any(r["fn"] for r in results[1:]))
                 self.assertTrue(any(r["fp"] for r in results[1:]))
+                for candidate in ids:
+                    flipped = sorted(set(correct) ^ {candidate})
+                    result = self.evaluate_answer(task, {"selected_ids": flipped})
+                    self.assertEqual(result["status"], "Failed", candidate)
 
     @unittest.skipUnless(os.environ.get("LCB_DOCKER_FULL") == "1", "Full Docker fixture validation is opt-in")
     def test_all_references_and_mutants_in_docker(self):

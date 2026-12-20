@@ -5,12 +5,8 @@ struct packet {
     unsigned char seq, size, payload[8];
 };
 
-static void deliver(const unsigned char *p, int n) {
+static void deliver(const unsigned char *p) {
     static struct packet last[4];
-    if (n < 3 || p[0] > 3 || p[2] > 8 || n != 3 + p[2]) {
-        puts("BAD");
-        return;
-    }
     int channel = p[0], seq = p[1], size = p[2];
     struct packet *prev = &last[channel];
     if (!size) {
@@ -35,33 +31,50 @@ static void deliver(const unsigned char *p, int n) {
     putchar('\n');
 }
 
-int main(void) {
-    int active = 0, bad = 0, escape = 0, n = 0;
-    unsigned char frame[11];
-    unsigned byte;
-    while (scanf("%2x", &byte) == 1) {
-        if (byte == 0x7e) {
-            if (bad || escape) puts("BAD");
-            else if (n) deliver(frame, n);
-            active = 1;
-            bad = escape = n = 0;
-            continue;
+// Return the next raw cursor on success, zero on any framing error.
+static int decode(const unsigned char *wire, int pos, int end, unsigned char *frame) {
+    unsigned sum = 0;
+    int need = 4;
+    for (int i = 0; i < need; ++i) {
+        if (pos == end) return 0;
+        unsigned v = wire[pos++];
+        if (v == 0x7d) {
+            if (pos == end) return 0;
+            v = wire[pos++];
+            if (v != 0x5d && v != 0x5e) return 0;
+            v += 0x20;
         }
-        if (!active || bad) continue;
-        if (escape) {
-            if (byte != 0x5d && byte != 0x5e) {
-                bad = 1;
-                continue;
-            }
-            byte += 0x20;
-            escape = 0;
-        } else if (byte == 0x7d) {
-            escape = 1;
-            continue;
+        if (i == 0 && v > 3) return 0;
+        if (i == 2) {
+            if (v > 8) return 0;
+            need += (int)v;
         }
-        if (n == 11) bad = 1;
-        else frame[n++] = (unsigned char)byte;
+        frame[i] = (unsigned char)v;
+        sum += v;
     }
-    if (bad || escape || n) puts("BAD");
+    if (sum % 256 != 0) return 0;
+    return pos;
+}
+
+int main(void) {
+    unsigned char wire[4096], frame[12];
+    int end = 0;
+    unsigned byte;
+    for (;;) {
+        int read = scanf("%2x", &byte);
+        if (read != 1) break;
+        wire[end++] = (unsigned char)byte;
+    }
+    for (int pos = 0; pos < end;) {
+        unsigned sync = wire[pos++];
+        if (sync != 0x7e) continue;
+        int next = decode(wire, pos, end, frame);
+        if (!next) {
+            puts("BAD");
+            continue;
+        }
+        deliver(frame);
+        pos = next;
+    }
     return 0;
 }

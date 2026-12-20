@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -20,69 +21,118 @@ var profiles = map[string]Profile{
 }
 
 type Framer interface {
-	Push([]byte) [][]byte
-	Reset()
+	Push([]byte)
+	Poll() ([]byte, bool)
+	Resolve(bool)
 }
 
 type decoder struct {
 	profile Profile
-	pending []byte
+	streams [][]byte // only the last is open
 }
 
 func NewFramer(p Profile) Framer {
-	return &decoder{profile: p}
+	return &decoder{profile: p, streams: [][]byte{nil}}
 }
 
-func (d *decoder) Reset() {
-	d.pending = nil
+func (d *decoder) Push(chunk []byte) {
+	if chunk == nil {
+		d.streams = append(d.streams, nil)
+		return
+	}
+	i := len(d.streams) - 1
+	d.streams[i] = append(d.streams[i], chunk...)
 }
 
-func (d *decoder) Push(chunk []byte) [][]byte {
-	if !d.profile.Packet {
-		return [][]byte{chunk}
+func (d *decoder) Resolve(accept bool) {
+	b := d.streams[0]
+	if accept {
+		d.streams[0] = b[int(b[2])+4:]
+	} else {
+		d.streams[0] = b[1:]
 	}
-	d.pending = append(d.pending, chunk...)
-	var frames [][]byte
-	for len(d.pending) >= 3 {
-		b := d.pending
-		n := int(b[2])
-		if b[0] != 0xA5 || b[1] != 0x5A || n > d.profile.Max {
-			d.pending = b[1:]
+}
+
+func (d *decoder) Poll() ([]byte, bool) {
+	for {
+		b := d.streams[0]
+		if len(b) == 0 {
+			if len(d.streams) == 1 {
+				return nil, false
+			}
+			d.streams = d.streams[1:]
 			continue
 		}
-		if len(b) < n+4 {
-			break
+		if !d.profile.Packet {
+			d.streams[0] = nil
+			return b, true
 		}
-		sum := b[2]
-		for _, v := range b[3 : n+3] {
-			sum ^= v
+		if len(b) >= 3 && b[0] == 0xA5 && b[1] == 0x5A && int(b[2]) <= d.profile.Max {
+			n := int(b[2])
+			if len(b) < n+4 {
+				if len(d.streams) == 1 {
+					return nil, false
+				}
+			} else {
+				sum := b[2]
+				for _, v := range b[3 : n+3] {
+					sum ^= v
+				}
+				if sum == b[n+3] {
+					return b[3 : n+3], true
+				}
+			}
+		} else if len(b) < 3 && len(d.streams) == 1 {
+			return nil, false
 		}
-		if sum != b[n+3] {
-			d.pending = b[1:]
-			continue
-		}
-		frames = append(frames, b[3:n+3])
-		d.pending = b[n+4:]
+		d.streams[0] = b[1:]
 	}
-	return frames
+}
+
+type Port struct {
+	Framer
+	pending int
 }
 
 func main() {
-	ports := make(map[string]Framer)
+	ports := map[string]*Port{}
+	var scratch [48]byte
+	next := 0
 	s := bufio.NewScanner(os.Stdin)
 	for s.Scan() {
-		fields := strings.Fields(s.Text())
-		id, data := fields[0], fields[1]
-		if ports[id] == nil {
-			ports[id] = NewFramer(profiles[id])
+		f := strings.Fields(s.Text())
+		id, op := f[0], f[1]
+		cfg := profiles[id]
+		p := ports[id]
+		if p == nil {
+			p = &Port{NewFramer(cfg), 0}
+			ports[id] = p
 		}
-		if data == "-" {
-			ports[id].Reset()
+		switch op {
+		case "-":
+			p.Push(nil)
+		case "YES", "NO":
+			n, _ := strconv.Atoi(f[2])
+			if n != p.pending {
+				continue
+			}
+			p.pending = 0
+			p.Resolve(op == "YES")
+		default:
+			n, _ := hex.Decode(scratch[:], []byte(op))
+			p.Push(scratch[:n])
+		}
+		if p.pending != 0 {
 			continue
 		}
-		chunk, _ := hex.DecodeString(data)
-		for _, payload := range ports[id].Push(chunk) {
-			fmt.Printf("%s:%X\n", id, payload)
+		data, ok := p.Poll()
+		if !ok {
+			continue
 		}
+		if cfg.Packet {
+			next++
+			p.pending = next
+		}
+		fmt.Printf("%s:%d:%X\n", id, p.pending, data)
 	}
 }

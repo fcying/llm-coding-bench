@@ -3,24 +3,31 @@ import re
 import sys
 
 
-def ingest(rows):
-    accepted = {}
-    totals = {}
-    status = []
-    for row in rows:
+def stage(rows, accepted):
+    pending = {}
+    for index, row in enumerate(rows):
         if (not isinstance(row, dict) or row.keys() != {"id", "sku", "qty"}
                 or not isinstance(row["id"], str) or not re.fullmatch(r"[A-Za-z0-9]{1,8}", row["id"])
                 or not isinstance(row["sku"], str) or not re.fullmatch(r"[A-Za-z]{3}", row["sku"])
                 or type(row["qty"]) is not int or not 1 <= row["qty"] <= 99):
-            status.append("invalid")
-            continue
-        key, sku, qty = row["id"], row["sku"].upper(), row["qty"]
-        if key in accepted:
-            status.append("repeat" if accepted[key] == (sku, qty) else "conflict")
-        else:
-            accepted[key] = (sku, qty)
-            totals[sku] = totals.get(sku, 0) + qty
-            status.append("new")
+            return ["invalid", index]
+        key = row["id"]
+        payload = row["sku"].upper(), row["qty"]
+        previous = pending.get(key, accepted.get(key))
+        if previous is None:
+            pending[key] = payload
+        elif previous != payload:
+            return ["conflict", index]
+    accepted.update(pending)
+    return ["ok", len(pending)]
+
+
+def ingest(pages):
+    accepted = {}
+    status = [stage(page, accepted) for page in pages]
+    totals = {}
+    for sku, qty in accepted.values():
+        totals[sku] = totals.get(sku, 0) + qty
     return {"status": status, "totals": totals}
 
 

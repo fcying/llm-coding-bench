@@ -35,6 +35,22 @@
     {
       "input": "READY 1\nACK 2 3\nADD z W\nTIMEOUT 8 9\nDOWN 3\n",
       "expected": ""
+    },
+    {
+      "input": "CANCEL z\nADD a W\nADD b R\nOPEN 2\nADD c W\nREADY 2\nCANCEL a\nCANCEL a\nADD d R\nACK 2 2\nACK 2 1\nACK 2 1\nCANCEL b\nCANCEL d\nDOWN 2\nOPEN 3\nREADY 3\n",
+      "expected": "HELLO 2\nTX 2 1 a W\nTX 2 2 b R\nCANCELED a\nDONE b\nTX 2 3 c W\nTX 2 4 d R\nCANCELED d\nUNKNOWN c\nHELLO 3\n"
+    },
+    {
+      "input": "OPEN 5\nADD z W\nCANCEL z\nADD a R\nADD b W\nADD c W\nADD d W\nREADY 5\nCANCEL c\nCANCEL b\nTIMEOUT 5 2\nCANCEL b\nOPEN 9\nREADY 9\nACK 5 2\nACK 9 2\nACK 9 1\n",
+      "expected": "HELLO 5\nCANCELED z\nTX 5 1 a R\nTX 5 2 b W\nCANCELED c\nCANCELED b\nHELLO 9\nTX 9 1 a R\nTX 9 2 d W\nDONE d\nDONE a\n"
+    },
+    {
+      "input": "OPEN 1\nREADY 1\nADD z R\nADD a R\nADD b W\nCANCEL a\nTIMEOUT 1 1\nCANCEL z\nOPEN 2\nREADY 2\nCANCEL b\nTIMEOUT 1 1\nADD q W\nTIMEOUT 2 1\nOPEN 3\nREADY 3\n",
+      "expected": "HELLO 1\nTX 1 1 z R\nTX 1 2 a R\nCANCELED a\nCANCELED z\nHELLO 2\nTX 2 1 b W\nCANCELED b\nTX 2 2 q W\nUNKNOWN q\nHELLO 3\n"
+    },
+    {
+      "input": "OPEN 1\nREADY 1\nADD a R\nADD b W\nADD c R\nCANCEL a\nCANCEL b\nACK 1 2\nDOWN 1\nOPEN 2\nREADY 2\n",
+      "expected": "HELLO 1\nTX 1 1 a R\nTX 1 2 b W\nCANCELED a\nCANCELED b\nTX 1 3 c R\nHELLO 2\nTX 2 1 c R\n"
     }
   ]
 }

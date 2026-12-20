@@ -23,6 +23,10 @@
     {
       "input": "3:41  42\n",
       "expected": "ERROR\n"
+    },
+    {
+      "input": "9: 41 \n9:41  \n",
+      "expected": "ERROR\nERROR\n"
     }
   ]
 }

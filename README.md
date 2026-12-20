@@ -1,6 +1,6 @@
 # llm-coding-bench
 
-Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API.
+Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 6.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash.
 
 ## Quick start
 
@@ -11,7 +11,9 @@ python run.py --list-models
 python run.py --model your-model-id --smoke
 ```
 
-Requests and reports use the server's model ID, falling back to `--model` or `BENCH_MODEL` if `/models` provides none. A single model is selected automatically. With multiple models, specify a listed ID. Use `--label Q4_K_M` to distinguish quantizations.
+Requests and reports use the server's model ID, falling back to `--model` or `BENCH_MODEL` if `/models` provides none. A single model is selected automatically. With multiple models, specify a listed ID.
+
+Set `BENCH_LABEL = "Q4_K_M"` in `config.toml` or set the `BENCH_LABEL` environment variable to label filenames and reports. Use `--label Q8_0` to override it or `--label ""` to omit it for one run.
 
 The API defaults to `http://127.0.0.1:8000/v1`. Set `BENCH_BASE_URL` for a different endpoint and `BENCH_API_KEY` if authentication is required. To change the request timeout (600 seconds by default), edit `BENCH_TIMEOUT` in [config.toml](config.toml).
 

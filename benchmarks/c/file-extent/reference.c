@@ -1,26 +1,36 @@
 #include <stdio.h>
+#include <stdlib.h>
 
-static void resolve(char mode, long long size, long long offset, long long count) {
-    long long start = offset < 0 ? size + offset : offset;
-    if (start < 0 || start > size) {
+typedef unsigned long long Size;
+
+static void resolve(char mode, Size size, const char *offset, Size count, Size unit) {
+    int relative = offset[0] == '-';
+    Size distance = strtoull(offset + relative, NULL, 10);
+    if (distance > size) {
         puts("RANGE");
         return;
     }
-    long long available = size - start;
-    if (count > available) {
+    Size start = distance;
+    if (relative) start = size - distance;
+    Size available = size - start;
+    Size actual;
+    if (count > available / unit) {
         if (mode == 'W') {
             puts("RANGE");
             return;
         }
-        count = available;
-    }
-    printf("OK %lld %lld\n", start, count);
+        actual = available;
+    } else actual = count * unit;
+    printf("OK %llu %llu\n", start, actual);
 }
 
 int main(void) {
-    char mode;
-    long long size, offset, count;
-    while (scanf(" %c%lld%lld%lld", &mode, &size, &offset, &count) == 4)
-        resolve(mode, size, offset, count);
+    char mode, offset[22];
+    Size size, count, unit;
+    for (;;) {
+        int read = scanf(" %c%llu%21s%llu%llu", &mode, &size, offset, &count, &unit);
+        if (read != 5) break;
+        resolve(mode, size, offset, count, unit);
+    }
     return 0;
 }

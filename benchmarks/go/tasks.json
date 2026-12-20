@@ -53,16 +53,16 @@
   },
   {
     "id": "go-serial-framer",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "context_understanding",
-    "difficulty": "medium",
+    "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Add binary packet support to this SerialGo capture replay utility. Combine the project excerpts below into a complete Go program, implementing NewFramer without changing the interface, existing console behavior or replay format. All files are in package main.\n\n// framing.go\ntype Framer interface {\n    Push(chunk []byte) [][]byte // returned payloads consumed before the next call\n    Reset()                    // new connection, discard any pending bytes\n}\n// NewFramer(p Profile) Framer previously supported only raw reads.\n\n// profiles.go\ntype Profile struct { Packet bool; Max int }\nvar profiles = map[string]Profile{\n    \"console\": {},\n    \"meter\":   {Packet: true, Max: 3},\n    \"probe\":   {Packet: true, Max: 8},\n}\n\n// replay.go (inside main)\nports := make(map[string]Framer)\ns := bufio.NewScanner(os.Stdin)\nfor s.Scan() {\n    fields := strings.Fields(s.Text())\n    id, data := fields[0], fields[1]\n    if ports[id] == nil { ports[id] = NewFramer(profiles[id]) }\n    if data == \"-\" { ports[id].Reset(); continue }\n    chunk, _ := hex.DecodeString(data)\n    for _, payload := range ports[id].Push(chunk) {\n        fmt.Printf(\"%s:%X\\n\", id, payload)\n    }\n}\n\n// replay_test.go (stdin, expected stdout)\ncheck(t, \"console 4100\\nconsole 0a\\nconsole -\\n\", \"console:4100\\nconsole:0A\\n\")\ncheck(t, \"console a55a0000\\n\", \"console:A55A0000\\n\")\n\nInput is 0..120 LF-terminated ASCII lines: a configured port ID, one space and either - or 1..48 bytes as contiguous case-insensitive hex pairs. Each data line is one serial read.\n\nPacket wire format (bytes): A5 5A N payload check. N is one unsigned byte, the payload length from 0 through the profile's Max inclusive. The check byte equals N XOR every payload byte. Search for the earliest A5 5A, ignoring noise. Wait for a complete candidate across reads, even if its payload contains another header. On excessive N (as soon as known) or wrong check, discard only the candidate's first byte and resume searching. On success consume the whole packet, emit its payload even if empty and keep parsing. At EOF silently discard incomplete data.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Complete SerialGo's capture validator. Implement NewFramer and combine these package main excerpts into a program. Preserve console reads verbatim, one output per nonempty read with no verdict required. Meter and probe have moved semantic validation off the read path. Reproduce the driver's exact output using only the serialized events below.\n\n// profiles.go\ntype Profile struct { Packet bool; Max int }\nvar profiles = map[string]Profile{\n    \"console\": {},\n    \"meter\":   {Packet:true, Max:3},\n    \"probe\":   {Packet:true, Max:8},\n}\n\n// validate.go\ntype Framer interface {\n    Push([]byte)               // borrowed until return; nil seals this connection\n    Poll() (payload []byte, ok bool)\n    Resolve(accept bool)       // verdict for the payload just polled\n}\n// NewFramer(p Profile) Framer\n// A packet port keeps its oldest candidate until the verdict. If accepted,\n// consume the entire frame. If rejected, only the first byte was noise:\n// search again starting at the next byte, even within that frame.\n\n// replay.go\ntype Port struct { Framer; pending int }\nfunc main() {\n    ports := map[string]*Port{}\n    var scratch [48]byte\n    next := 0\n    s := bufio.NewScanner(os.Stdin)\n    for s.Scan() {\n        f := strings.Fields(s.Text())\n        id, op := f[0], f[1]\n        cfg := profiles[id]\n        p := ports[id]\n        if p == nil { p = &Port{NewFramer(cfg), 0}; ports[id] = p }\n        switch op {\n        case \"-\": p.Push(nil)\n        case \"YES\", \"NO\":\n            n, _ := strconv.Atoi(f[2])\n            if n != p.pending { continue }\n            p.pending = 0\n            p.Resolve(op == \"YES\")\n        default:\n            n, _ := hex.Decode(scratch[:], []byte(op))\n            p.Push(scratch[:n])\n        }\n        if p.pending != 0 { continue }\n        data, ok := p.Poll()\n        if !ok { continue }\n        if cfg.Packet { next++; p.pending = next }\n        fmt.Printf(\"%s:%d:%X\\n\", id, p.pending, data)\n    }\n}\n\n// replay_test.go\ncheck(t, \"console a55a0000\\nconsole -\\nconsole 00ff\\n\", \"console:0:A55A0000\\nconsole:0:00FF\\n\")\n\nPacket format in bytes: A5 5A N payload check. N is one unsigned byte giving payload length 0..Max. The check byte equals N XOR all payload bytes. Poll searches in stream order for the earliest valid frame. On excessive N or bad check discard only the first candidate byte and resume. Retain data across reads. An incomplete candidate takes priority over any embedded headers while more bytes could complete it.\n\nTransport note: '-' permanently ends the current byte stream; the next read belongs to a fresh stream. Drain sealed streams in order, including outstanding validations. Never join bytes across streams. At a known boundary, an incomplete candidate is invalid: rescan from its second byte. File EOF just stops replay (not a seal).\n\nInput: 0..120 LF-terminated ASCII lines, single spaces. Each starts with a configured port ID followed by 1..48 bytes of contiguous case-insensitive hex, -, or a verdict YES n / NO n with decimal ticket 1..999 without leading zeros. Verdicts may be stale or misrouted.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Integrate a streaming serial decoder with an existing per-port interface, profile table, replay loop and compatibility tests.",
-      "rationale": "The caller determines state lifetime and output timing, the profiles constrain lengths, and the legacy tests distinguish raw reads from packets.",
-      "risk": "Cases interleave ports, reconnect mid-packet and contrast a valid nested header in corrupt data with the same bytes inside a valid or incomplete packet."
+      "skills": "Integrate two-phase framing with a borrowed read buffer, per-port verdicts, connection boundaries and a global ticket source.",
+      "rationale": "The driver keeps reading while validation pins an earlier byte range. Poll must preserve rejected bytes for resynchronization, including data in sealed streams where a truncated outer frame can no longer mask an inner one.",
+      "risk": "Traces separate checksum failure, semantic rejection and incomplete candidates. They queue several sealed streams behind one offer and reuse scratch storage on unrelated ports."
     },
     "source_file": "main.go",
     "compile": [
@@ -79,15 +79,39 @@
     "vectors": "benchmarks/go/serial-framer/vectors.json",
     "mutations": [
       {
-        "description": "Treat each serial read as the start of a new packet stream.",
-        "find": "d.pending = append(d.pending, chunk...)",
-        "replace": "d.pending = chunk",
+        "description": "Treat semantic rejection as consumption of a structurally valid frame.",
+        "find": "if accept {",
+        "replace": "if accept || len(b) >= 4 {",
+        "case": 11
+      },
+      {
+        "description": "Stop scanning a sealed stream on an incomplete outer frame.",
+        "find": "if len(b) < n+4 {\n\t\t\t\tif len(d.streams) == 1 {",
+        "replace": "if len(b) < n+4 {\n\t\t\t\tif len(d.streams) >= 1 {",
+        "case": 10
+      },
+      {
+        "description": "Allow a truncated frame to borrow bytes from the next connection.",
+        "find": "d.streams = append(d.streams, nil)",
+        "replace": "",
+        "case": 6
+      },
+      {
+        "description": "Keep the borrowed read buffer for the first fragment.",
+        "find": "d.streams[i] = append(d.streams[i], chunk...)",
+        "replace": "if len(d.streams[i]) == 0 { d.streams[i] = chunk; return }\n\td.streams[i] = append(d.streams[i], chunk...)",
         "case": 2
       },
       {
-        "description": "Trust a corrupt length and skip the whole candidate on checksum failure.",
-        "find": "if sum != b[n+3] {\n\t\t\td.pending = b[1:]",
-        "replace": "if sum != b[n+3] {\n\t\t\td.pending = b[n+4:]",
+        "description": "Accept another port's verdict as long as validation is pending.",
+        "find": "if n != p.pending {",
+        "replace": "if n == 0 || p.pending == 0 {",
+        "case": 2
+      },
+      {
+        "description": "Trust the length of a frame with a bad checksum.",
+        "find": "return b[3 : n+3], true\n\t\t\t\t}",
+        "replace": "return b[3 : n+3], true\n\t\t\t\t}\n\t\t\t\td.streams[0] = b[n+4:]\n\t\t\t\tcontinue",
         "case": 5
       }
     ],
@@ -99,16 +123,16 @@
   },
   {
     "id": "go-worker-drain",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "code_generation",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Write a complete Go program. Replay a keyed worker pool with two slots. Use logical events only; no real time or scheduling assumptions. Input is one trace of 0 to 120 LF-terminated ASCII commands with single spaces. All commands match these forms. IDs and keys are single lowercase letters in separate namespaces. Times are decimal integers 1..100 without leading zeros. Start empty at time 0.\n\n- ADD id key ttl: if this id has ever been accepted, report DUP and change nothing. Otherwise report ADD and enqueue a job ready now, with absolute deadline now+ttl.\n- CANCEL id: for a live job report CANCEL and retire it immediately; otherwise report MISS. Live means queued (even cooling down) or running and not yet retired.\n- TICK delta: report TICK. Jump the clock by delta in one step. Retire all live jobs with deadline <= the new time, in original submission order. Do not simulate intermediate times. No other command changes the clock.\n- END id attempt outcome: worker callback with attempt 1 or 2 and outcome OK or FAIL. If this exact attempt does not currently occupy a slot, report STALE, changing nothing. Otherwise release that slot. If the job was already retired, report DRAIN, ignoring outcome. For a live job, on OK report DONE and retire it; on first-attempt FAIL report RETRY and requeue it with its original priority, key and deadline but not ready until now+2; on second-attempt FAIL report FAILED and retire it.\n\nRetiring a queued job removes it. Retiring a running job by cancellation or timeout requests a stop but leaves its slot AND key occupied until the matching END. A retired job is never live again.\n\nAfter each command, fill free slots one by one. Start the earliest submitted eligible job: queued, ready, and no earlier job for its key still queued or occupying a slot. Skip blocked keys; a cooling head blocks its own key. Number attempts from 1 on start. No automatic callbacks or final flush.\n\nFor each command print one LF-terminated line: its report followed by one token X<id> per timeout from this step, then one token S<id><attempt> per start, in event order. Substitute the fields without angle brackets, separate tokens by one space, and print no placeholders when there are no events.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Write a complete Go program replaying a batched write pool. Two worker slots, one FIFO per key. Use only the given events, not goroutines or real time. Start empty at time 0. Input: 0..120 LF-terminated ASCII commands, single spaces. IDs and keys are single lowercase letters in separate namespaces; ttl and delta are decimal 1..100. All syntax is valid. Numbers use decimal without leading zeros.\n\n- ADD id key ttl: print ADD and enqueue a job ready now with deadline now+ttl, or DUP with no effect if the ID was ever accepted.\n- CANCEL id: print CANCEL and retire a live job; otherwise MISS. Live means submitted and not retired, including running and cooling jobs.\n- TICK delta: print TICK, advance time by delta in one jump and retire all live jobs whose deadline is now reached or passed. Append X<id> for each expiration in original submission order. No intermediate dispatch. No other command advances time.\n- END ticket n: a worker committed exactly the first n positions of its batch. Print END and release its slot. In batch order append one token per original position:\n  D<id> if already retired (ignore the result),\n  OK<id> if committed and live (retire it),\n  F<id> if uncommitted and live on its second attempt (retire it),\n  R<id> otherwise (retry, not ready until now+2; keep original age, key and deadline).\n  Instead print STALE and do nothing for a ticket not currently running. ticket is 1..999; n is 0..3 and never exceeds the batch size for a running ticket.\n\nRetiring queued work removes it. Retiring running work does NOT change the batch, release the slot or free the key before END.\n\nAfter each command fill free slots one by one. Among keys not running whose oldest live queued job is ready, choose the key with the earliest submitted such head. Take its longest ready FIFO prefix of up to three jobs, counting one attempt per job. Assign a globally increasing ticket starting at 1 per trace. Append S<ticket>:<ids> where ids is the batch's concatenated job IDs in order. A cooling head blocks its key but not others.\n\nSubstitute fields without angle brackets (e.g. TICK Xb S4:za). Print one LF-terminated line per command, single spaces between tokens, report before events. No implicit events at EOF.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Schedule keyed work, preserve retry priority and distinguish logical completion from physical worker release.",
-      "rationale": "Cancellation and time jumps change eligibility globally while cooling, obsolete callbacks and draining workers retain different kinds of ownership.",
-      "risk": "Trace replay is deterministic, not a test of scheduler timing. Cases force simultaneous deadlines, reentrant key pressure, late callbacks and skipped retry windows."
+      "skills": "Preserve immutable worker batches across cancellation, prefix commits and retries with per-item deadlines and attempt counts.",
+      "rationale": "The live queue and the physical acknowledgment positions diverge. A retry can share its next batch with fresh work, so the same suffix failure can be terminal for one member but not another.",
+      "risk": "Traces cancel or expire interior positions, replay stale tickets against a busy key and make two cooled heads compete with expiring work. All ordering is logical."
     },
     "source_file": "main.go",
     "compile": [
@@ -125,28 +149,46 @@
     "vectors": "benchmarks/go/worker-drain/vectors.json",
     "mutations": [
       {
-        "description": "Release the key of a canceled job before the worker drains.",
-        "find": "if j.retired && !j.running {",
-        "replace": "if j.retired {",
+        "description": "Let canceled work surrender the key before END.",
+        "find": "blocked[batch[0].key] = true",
+        "replace": "blocked[batch[0].key] = !batch[0].retired",
         "case": 2
       },
       {
-        "description": "Allow callbacks from the previous attempt to complete the retry.",
-        "find": "!j.running || j.attempt != attempt",
-        "replace": "!j.running",
+        "description": "Count the commit prefix only among surviving jobs.",
+        "find": "fmt.Print(\" D\", item.id)",
+        "replace": "fmt.Print(\" D\", item.id)\n\t\t\t\tn++",
+        "case": 4
+      },
+      {
+        "description": "Treat retries as a property of the entire batch.",
+        "find": "case item.attempt == 2:",
+        "replace": "case batch[0].attempt == 2:",
         "case": 3
       },
       {
-        "description": "Forget per-key FIFO while waiting for retry backoff.",
-        "find": "blocked[j.key] = true",
-        "replace": "blocked[j.key] = j.ready <= p.now",
+        "description": "Bypass a cooling head with fresh work.",
+        "find": "blocked[head.key] = true",
+        "replace": "blocked[head.key] = head.ready <= p.now",
         "case": 3
+      },
+      {
+        "description": "Reset the deadline of a requeued item.",
+        "find": "item.ready = p.now + 2",
+        "replace": "item.ready = p.now + 2\n\t\t\t\titem.deadline += 2",
+        "case": 6
       },
       {
         "description": "Expire only after the deadline.",
         "find": "item.deadline <= p.now",
         "replace": "item.deadline < p.now",
-        "case": 4
+        "case": 5
+      },
+      {
+        "description": "Wait for the next event before filling a slot unblocked by cancellation.",
+        "find": "p.dispatch()",
+        "replace": "if !strings.HasPrefix(s.Text(), \"CANCEL \") { p.dispatch() }",
+        "case": 9
       }
     ],
     "limits": {
@@ -209,16 +251,16 @@
   },
   {
     "id": "go-reconnect-window",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Diagnose and repair the SerialGo protocol replay program below. After a USB reconnect a queued write disappears and a read completes without a new transmission. The driver logged one receive overrun before unplug; all input events below were nevertheless delivered exactly once. Do not simulate the driver or use real timers.\n\nIncident trace (semicolons separate lines):\nIN: ADD a R; ADD b W; ADD c W; OPEN 7; READY 7; DOWN 7; OPEN 8; READY 8; ACK 7 1\nOUT: HELLO 7; TX 7 1 a R; TX 7 2 b W; UNKNOWN b; UNKNOWN c; HELLO 8; DONE a\n\nContract: one trace of 0..120 LF-terminated ASCII commands with single spaces. Start disconnected with an empty FIFO. All syntax is valid. IDs are unique single lowercase letters. Generations g and sequence numbers n are decimal 1..999 without leading zeros.\n- ADD id op: enqueue a read (R) or non-idempotent write (W), even while disconnected.\n- OPEN g occurs only while disconnected and uses a strictly increasing generation across opens. Print HELLO g and wait for READY g. Duplicate READY for a ready link does nothing.\n- After each event on a ready link, fill the two outstanding slots in FIFO order. For each new transmission print TX g n id op. Assign n starting at 1 on each OPEN, incrementing for every transmission in that generation.\n- ACK g n completes just that outstanding command, printing DONE id before any further transmissions. ACKs can arrive out of order.\n- DOWN g disconnects the link, even during handshake. TIMEOUT g n disconnects the entire link only if that transmission is still outstanding. On disconnect, print UNKNOWN id for each outstanding write in transmission order and retire it. Requeue outstanding reads in transmission order ahead of all never-sent commands, which must stay intact. Retransmissions get fresh assignments after the next handshake.\n- Ignore callbacks (READY, DOWN, ACK, TIMEOUT) for any generation other than the currently connected one, including all callbacks while disconnected. Ignore unknown or completed transmission numbers. No other output, including at EOF. Output fields use single spaces and decimal integers without leading zeros; end each line with LF.\n\nDeployed source:\n\npackage main\n\nimport (\n    \"bufio\"\n    \"fmt\"\n    \"os\"\n    \"strconv\"\n    \"strings\"\n)\n\ntype command struct { id, op string; seq int }\ntype link struct { gen, next int; ready bool; jobs []command }\n\nfunc num(s string) int { n, _ := strconv.Atoi(s); return n }\n\nfunc (l *link) disconnect() {\n    kept := l.jobs[:0]\n    for _, c := range l.jobs {\n        if c.op == \"W\" {\n            fmt.Println(\"UNKNOWN\", c.id)\n            continue\n        }\n        kept = append(kept, c)\n    }\n    *l = link{jobs: kept}\n}\n\nfunc (l *link) step(f []string) {\n    switch f[0] {\n    case \"ADD\":\n        l.jobs = append(l.jobs, command{id: f[1], op: f[2]})\n    case \"OPEN\":\n        l.gen = num(f[1])\n        fmt.Println(\"HELLO\", l.gen)\n    case \"READY\":\n        if num(f[1]) == l.gen { l.ready = true }\n    case \"DOWN\":\n        if num(f[1]) == l.gen { l.disconnect() }\n    case \"ACK\", \"TIMEOUT\":\n        seq := num(f[2])\n        for i, c := range l.jobs {\n            if c.seq != seq { continue }\n            if f[0] == \"TIMEOUT\" {\n                l.disconnect()\n            } else {\n                fmt.Println(\"DONE\", c.id)\n                l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)\n            }\n            break\n        }\n    }\n    if !l.ready { return }\n    for i := 0; i < len(l.jobs) && i < 2; i++ {\n        c := &l.jobs[i]\n        if c.seq == 0 {\n            l.next++\n            c.seq = l.next\n            fmt.Println(\"TX\", l.gen, c.seq, c.id, c.op)\n        }\n    }\n}\n\nfunc main() {\n    var l link\n    s := bufio.NewScanner(os.Stdin)\n    for s.Scan() { l.step(strings.Fields(s.Text())) }\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Diagnose and repair the SerialGo protocol replay program below. After a USB reconnect a queued write disappears and a read completes without a new transmission. A separate ticket reports three outstanding requests after cancellation. The driver logged one receive overrun before unplug; all input events below were nevertheless delivered exactly once. Do not simulate the driver or use real timers.\n\nIncident trace (semicolons separate lines):\nIN: ADD a R; ADD b W; ADD c W; OPEN 7; READY 7; DOWN 7; OPEN 8; READY 8; ACK 7 1\nOUT: HELLO 7; TX 7 1 a R; TX 7 2 b W; UNKNOWN b; UNKNOWN c; HELLO 8; DONE a\n\nContract: one trace of 0..120 LF-terminated ASCII commands with single spaces. Start disconnected with an empty FIFO. All syntax is valid. IDs are single lowercase letters, unique among ADD commands. Generations g and sequence numbers n are decimal 1..999 without leading zeros.\n- ADD id op: enqueue a read (R) or non-idempotent write (W), even while disconnected.\n- OPEN g occurs only while disconnected and uses a strictly increasing generation across opens. Print HELLO g and wait for READY g. Duplicate READY for a ready link does nothing.\n- After each event on a ready link, fill the two outstanding slots in FIFO order. For each new transmission print TX g n id op. Assign n starting at 1 on each OPEN, incrementing for every transmission in that generation.\n- CANCEL id withdraws a live request and prints CANCELED id once. Ignore unknown, already canceled or completed IDs. Remove unsent work immediately. A transmitted request stays outstanding, occupying a slot until its ACK or disconnect; suppress all further output for that request, never retry it and still honor its TIMEOUT.\n- ACK g n completes just that outstanding command, printing DONE id unless canceled, before any further transmissions. ACKs can arrive out of order.\n- DOWN g disconnects the link, even during handshake. TIMEOUT g n disconnects the entire link only if that transmission is still outstanding. On disconnect, discard canceled work, print UNKNOWN id for each outstanding write in transmission order and retire it. Requeue outstanding reads in transmission order ahead of all never-sent commands, which must stay intact. Retransmissions get fresh assignments after the next handshake.\n- Ignore callbacks (READY, DOWN, ACK, TIMEOUT) for any generation other than the currently connected one, including all callbacks while disconnected. Ignore unknown or completed transmission numbers. No other output, including at EOF. Output fields use single spaces and decimal integers without leading zeros; end each line with LF.\n\nDeployed source:\n\npackage main\n\nimport (\n    \"bufio\"\n    \"fmt\"\n    \"os\"\n    \"strconv\"\n    \"strings\"\n)\n\ntype command struct { id, op string; seq int }\ntype link struct { gen, next int; ready bool; jobs []command }\n\nfunc num(s string) int { n, _ := strconv.Atoi(s); return n }\n\nfunc (l *link) disconnect() {\n    kept := l.jobs[:0]\n    for _, c := range l.jobs {\n        if c.op == \"W\" {\n            fmt.Println(\"UNKNOWN\", c.id)\n            continue\n        }\n        kept = append(kept, c)\n    }\n    *l = link{jobs: kept}\n}\n\nfunc (l *link) step(f []string) {\n    switch f[0] {\n    case \"ADD\":\n        l.jobs = append(l.jobs, command{id: f[1], op: f[2]})\n    case \"CANCEL\":\n        for i, c := range l.jobs {\n            if c.id == f[1] {\n                fmt.Println(\"CANCELED\", c.id)\n                l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)\n                break\n            }\n        }\n    case \"OPEN\":\n        l.gen = num(f[1])\n        fmt.Println(\"HELLO\", l.gen)\n    case \"READY\":\n        if num(f[1]) == l.gen { l.ready = true }\n    case \"DOWN\":\n        if num(f[1]) == l.gen { l.disconnect() }\n    case \"ACK\", \"TIMEOUT\":\n        seq := num(f[2])\n        for i, c := range l.jobs {\n            if c.seq != seq { continue }\n            if f[0] == \"TIMEOUT\" {\n                l.disconnect()\n            } else {\n                fmt.Println(\"DONE\", c.id)\n                l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)\n            }\n            break\n        }\n    }\n    if !l.ready { return }\n    for i := 0; i < len(l.jobs) && i < 2; i++ {\n        c := &l.jobs[i]\n        if c.seq == 0 {\n            l.next++\n            c.seq = l.next\n            fmt.Println(\"TX\", l.gen, c.seq, c.id, c.op)\n        }\n    }\n}\n\nfunc main() {\n    var l link\n    s := bufio.NewScanner(os.Stdin)\n    for s.Scan() { l.step(strings.Fields(s.Text())) }\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Diagnose reconnect data loss, separate queued operations from in-flight writes and scope protocol callbacks to a connection generation.",
-      "rationale": "A single trace exposes interacting faults in queue retention, sequence ownership and callback matching. Fixing just the missing retransmission still allows old replies to complete new work.",
-      "risk": "Cases reuse sequence numbers across generations, interrupt the handshake, time out one of two outstanding operations and refill a window after out-of-order acknowledgements."
+      "skills": "Separate logical cancellation from physical serial window occupancy, retry eligibility and callback identity.",
+      "rationale": "Keeping a canceled request until ACK fixes premature reuse but also changes ACK and disconnect behavior. Retransmitting a retained read under a fresh generation must not revive old callbacks.",
+      "risk": "Cases cross a cancellation with timeout, disconnect and out-of-order ACK. The deployed failure log is for the reconnect path; cancellation has independent regression probes."
     },
     "source_file": "main.go",
     "compile": [
@@ -245,6 +287,30 @@
         "find": "if num(f[1]) != l.gen {\n\t\t\treturn\n\t\t}",
         "replace": "",
         "case": 4
+      },
+      {
+        "description": "Release the slot on every cancellation.",
+        "find": "if c.seq == 0 {\n\t\t\t\tl.jobs = append",
+        "replace": "if c.seq >= 0 {\n\t\t\t\tl.jobs = append",
+        "case": 9
+      },
+      {
+        "description": "Ignore a timeout on a physically outstanding canceled request.",
+        "find": "if c.seq != seq {",
+        "replace": "if c.seq != seq || c.canceled {",
+        "case": 10
+      },
+      {
+        "description": "Put canceled reads back into the retransmit queue.",
+        "find": "if c.canceled {",
+        "replace": "if c.canceled && c.op != \"R\" {",
+        "case": 11
+      },
+      {
+        "description": "Retain the old sequence number of a surviving read.",
+        "find": "\t\tc.seq = 0\n",
+        "replace": "",
+        "case": 3
       }
     ],
     "limits": {
@@ -255,16 +321,16 @@
   },
   {
     "id": "go-shared-fetch",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "bugfix",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Repair this Go program, preserving its correct behavior. The service coalesces concurrent fetches by key. Replay one serialized trace of 0..120 LF-terminated commands with valid syntax and single spaces. All names are single lowercase ASCII letters. No wall clock, real network, or nondeterministic scheduling. Start with no subscriptions or fetches.\n\n- SUB s k: subscription name s must be unused over the entire trace, else print DUP and do nothing. Join the current fetch for key k and print JOIN j, or if none exists start a fetch named j=s and print START j. Each subscription gets a separate one-result mailbox, initially open and empty. A fetch name is the name of its founder, not of any other subscriber.\n- FORGET k: detach the current fetch from k so future subscribers start fresh; print DETACHED or, if none, MISS. Detached work still serves all existing subscribers. There can be multiple older generations for the same key.\n- CANCEL s: if still waiting, print CANCELED, close that mailbox empty, and remove just that subscription. If this leaves its fetch without waiters, stop it immediately. Otherwise (unknown, previously canceled or already completed subscription), print MISS and change nothing.\n- FINISH j result: result is OK or ERROR. For a running fetch, put that result in every still-waiting subscriber's mailbox, close those mailboxes, stop that fetch and print SENT. For any unknown or already stopped fetch, print STALE without side effects. Stopping a fetch releases its context and removes it from current lookup only if still current. It never affects another generation.\n- READ s: print UNKNOWN if never subscribed, WAIT for an open empty mailbox, otherwise consume and print its unread result if present, or print CLOSED if closed and empty. Never block.\n- CHECK j: print UNKNOWN for a name never used to start a fetch, RUNNING for a live fetch including detached work, or STOPPED after context release, even if results remain unread.\n\nPrint exactly one LF-terminated response per command. No implicit events at EOF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"context\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype fetch struct {\n\tid, key string\n\tctx     context.Context\n\tcancel  context.CancelFunc\n\twaiting map[string]chan string\n}\n\ntype subscription struct {\n\tjob *fetch\n\tbox chan string\n}\n\ntype service struct {\n\tcurrent map[string]*fetch\n\tjobs    map[string]*fetch\n\tsubs    map[string]subscription\n}\n\nfunc (s *service) stop(j *fetch) {\n\tj.cancel()\n\tdelete(s.current, j.key)\n}\n\nfunc (s *service) handle(f []string) string {\n\tid := f[1]\n\tsub, known := s.subs[id]\n\tswitch f[0] {\n\tcase \"SUB\":\n\t\tif known {\n\t\t\treturn \"DUP\"\n\t\t}\n\t\tkey := f[2]\n\t\tj := s.current[key]\n\t\tstatus := \"JOIN \"\n\t\tif j == nil {\n\t\t\tctx, cancel := context.WithCancel(context.Background())\n\t\t\tj = &fetch{id, key, ctx, cancel, make(map[string]chan string)}\n\t\t\ts.current[key], s.jobs[id] = j, j\n\t\t\tstatus = \"START \"\n\t\t}\n\t\tbox := make(chan string, 1)\n\t\tj.waiting[id] = box\n\t\ts.subs[id] = subscription{j, box}\n\t\treturn status + j.id\n\tcase \"FORGET\":\n\t\tif s.current[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(s.current, id)\n\t\treturn \"DETACHED\"\n\tcase \"CANCEL\":\n\t\tif !known || sub.job.waiting[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(sub.job.waiting, id)\n\t\tclose(sub.box)\n\t\tif len(sub.job.waiting) <= 1 {\n\t\t\ts.stop(sub.job)\n\t\t}\n\t\treturn \"CANCELED\"\n\tcase \"FINISH\":\n\t\tj := s.jobs[id]\n\t\tif j == nil || j.ctx.Err() != nil {\n\t\t\treturn \"STALE\"\n\t\t}\n\t\tfor name, box := range j.waiting {\n\t\t\tif f[2] != \"ERROR\" {\n\t\t\t\tbox <- f[2]\n\t\t\t}\n\t\t\tdelete(j.waiting, name)\n\t\t}\n\t\ts.stop(j)\n\t\treturn \"SENT\"\n\tcase \"READ\":\n\t\tif !known {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tselect {\n\t\tcase value, ok := <-sub.box:\n\t\t\tif !ok {\n\t\t\t\treturn \"CLOSED\"\n\t\t\t}\n\t\t\treturn value\n\t\tdefault:\n\t\t\treturn \"WAIT\"\n\t\t}\n\tdefault: // CHECK\n\t\tj := s.jobs[id]\n\t\tif j == nil {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tif j.ctx.Err() != nil {\n\t\t\treturn \"STOPPED\"\n\t\t}\n\t\treturn \"RUNNING\"\n\t}\n}\n\nfunc main() {\n\ts := service{make(map[string]*fetch), make(map[string]*fetch), make(map[string]subscription)}\n\tin := bufio.NewScanner(os.Stdin)\n\tfor in.Scan() {\n\t\tfmt.Println(s.handle(strings.Fields(in.Text())))\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Repair this Go program, preserving its correct behavior. The service coalesces concurrent fetches by key. After adding a retry path we see stuck mailboxes, unexpected restarts and lost errors. Replay one serialized trace of 0..120 LF-terminated commands with valid syntax and single spaces. All names are single lowercase ASCII letters. No wall clock, real network, or nondeterministic scheduling. Start with no subscriptions or fetches.\n\n- SUB s k: subscription name s must be unused over the entire trace, else print DUP and do nothing. Join the current fetch for key k and print JOIN j, or if none exists start a fetch named j=s and print START j. Each subscription gets a separate one-result mailbox, initially open and empty. A fetch name is the name of its founder, not of any other subscriber.\n- FORGET k: detach the current fetch from k so future subscribers start fresh; print DETACHED or, if none, MISS. Detached work still serves all existing subscribers. There can be multiple older generations for the same key.\n- CANCEL s: if still waiting, print CANCELED, close that mailbox empty, and remove just that subscription. If this leaves its fetch without waiters, stop it immediately. Otherwise (unknown, previously canceled or already completed subscription), print MISS and change nothing.\n- FINISH j result: result is OK or ERROR. For a running fetch, put that result in every still-waiting subscriber's mailbox, close those mailboxes, stop that fetch and print SENT. For any unknown or already stopped fetch, print STALE without side effects. Stopping a fetch releases its context and removes it from current lookup only if still current. It never affects another generation.\n- RETRY j: transient failure. Use the same stale check, cleanup and response as FINISH j ERROR, with one exception: if a different current fetch exists for the same key, move each eligible waiter from j to that current fetch instead of delivering ERROR. Eligibility means no prior transfer anywhere. Keep the same subscription and mailbox open; CANCEL must now affect the destination. Waiters already transferred once get the ordinary ERROR. Never start work on RETRY or transfer back to a detached generation. Fetch names do not move with their founders.\n- READ s: print UNKNOWN if never subscribed, WAIT for an open empty mailbox, otherwise consume and print its unread result if present, or print CLOSED if closed and empty. Never block.\n- CHECK j: print UNKNOWN for a name never used to start a fetch, RUNNING for a live fetch including detached work, or STOPPED after context release, even if results remain unread.\n\nPrint exactly one LF-terminated response per command. No implicit events at EOF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"context\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype fetch struct {\n\tid, key string\n\tctx     context.Context\n\tcancel  context.CancelFunc\n\twaiting map[string]chan string\n}\n\ntype subscription struct {\n\tjob   *fetch\n\tbox   chan string\n\tmoved bool\n}\n\ntype service struct {\n\tcurrent map[string]*fetch\n\tjobs    map[string]*fetch\n\tsubs    map[string]subscription\n}\n\nfunc (s *service) stop(j *fetch) {\n\tj.cancel()\n\tdelete(s.current, j.key)\n}\n\nfunc (s *service) handle(f []string) string {\n\tid := f[1]\n\tsub, known := s.subs[id]\n\tswitch f[0] {\n\tcase \"SUB\":\n\t\tif known {\n\t\t\treturn \"DUP\"\n\t\t}\n\t\tkey := f[2]\n\t\tj := s.current[key]\n\t\tstatus := \"JOIN \"\n\t\tif j == nil {\n\t\t\tctx, cancel := context.WithCancel(context.Background())\n\t\t\tj = &fetch{id, key, ctx, cancel, make(map[string]chan string)}\n\t\t\ts.current[key], s.jobs[id] = j, j\n\t\t\tstatus = \"START \"\n\t\t}\n\t\tbox := make(chan string, 1)\n\t\tj.waiting[id] = box\n\t\ts.subs[id] = subscription{job: j, box: box}\n\t\treturn status + j.id\n\tcase \"FORGET\":\n\t\tif s.current[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(s.current, id)\n\t\treturn \"DETACHED\"\n\tcase \"CANCEL\":\n\t\tif !known || sub.job.waiting[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(sub.job.waiting, id)\n\t\tclose(sub.box)\n\t\tif len(sub.job.waiting) <= 1 {\n\t\t\ts.stop(sub.job)\n\t\t}\n\t\treturn \"CANCELED\"\n\tcase \"FINISH\", \"RETRY\":\n\t\tj := s.jobs[id]\n\t\tif j == nil || j.ctx.Err() != nil {\n\t\t\treturn \"STALE\"\n\t\t}\n\t\ttarget := s.current[j.key]\n\t\tfor name, box := range j.waiting {\n\t\t\tdelete(j.waiting, name)\n\t\t\tw := s.subs[name]\n\t\t\tif f[0] == \"RETRY\" && target != nil && target != j && !sub.moved {\n\t\t\t\tw.job, w.moved = target, true\n\t\t\t\ttarget.waiting[name] = box\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tif f[0] == \"RETRY\" {\n\t\t\t\tcontinue\n\t\t\t} else {\n\t\t\t\tbox <- f[2]\n\t\t\t}\n\t\t\tclose(box)\n\t\t}\n\t\ts.stop(j)\n\t\treturn \"SENT\"\n\tcase \"READ\":\n\t\tif !known {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tselect {\n\t\tcase value, ok := <-sub.box:\n\t\t\tif !ok {\n\t\t\t\treturn \"CLOSED\"\n\t\t\t}\n\t\t\treturn value\n\t\tdefault:\n\t\t\treturn \"WAIT\"\n\t\t}\n\tdefault: // CHECK\n\t\tj := s.jobs[id]\n\t\tif j == nil {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tif j.ctx.Err() != nil {\n\t\t\treturn \"STOPPED\"\n\t\t}\n\t\treturn \"RUNNING\"\n\t}\n}\n\nfunc main() {\n\ts := service{make(map[string]*fetch), make(map[string]*fetch), make(map[string]subscription)}\n\tin := bufio.NewScanner(os.Stdin)\n\tfor in.Scan() {\n\t\tfmt.Println(s.handle(strings.Fields(in.Text())))\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Manage shared context lifetime, one-shot channel delivery and stale callbacks across overlapping fetch generations.",
-      "rationale": "Founder cancellation, detached generations and late completion separate the identities of the current key, work instance and individual mailbox. Cleanup and error fan-out must agree on all paths.",
-      "risk": "CHECK and repeated READ expose logical cleanup and delivery, not internal implementation choices. Tests interleave two detached generations, founder cancellation and late completions."
+      "skills": "Fix a retry handoff that splits an existing fetch by per-waiter history, keeping context lifetime and channel ownership consistent.",
+      "rationale": "A fetch may have lost its founder and contain both original and previously transferred waiters. Updating a map value copy fixes neither cancellation nor future eligibility. Cleanup of the source must leave the destination discoverable.",
+      "risk": "Repeated READ distinguishes a lost error, a closed mailbox and a transferred waiter. Cases combine founder cancellation, re-detachment, stop on final departure and stale callbacks against replacement generations."
     },
     "source_file": "main.go",
     "compile": [
@@ -301,8 +367,26 @@
       {
         "description": "Close the mailbox only on the error path.",
         "find": "close(box)",
-        "replace": "if f[2] == \"ERROR\" { close(box) }",
+        "replace": "if f[0] == \"RETRY\" || f[2] == \"ERROR\" { close(box) }",
         "case": 1
+      },
+      {
+        "description": "Move the mailbox but leave the cancellation lookup pointing at the source.",
+        "find": "w.job, w.moved = target, true",
+        "replace": "w.moved = true",
+        "case": 7
+      },
+      {
+        "description": "Use the founder's transfer history for every subscriber.",
+        "find": "target != j && !w.moved",
+        "replace": "target != j && !sub.moved",
+        "case": 8
+      },
+      {
+        "description": "Treat an untransferable retry like silent cancellation.",
+        "find": "box <- \"ERROR\"",
+        "replace": "",
+        "case": 6
       }
     ],
     "limits": {
@@ -365,41 +449,54 @@
   },
   {
     "id": "go-port-shutdown",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "diagnosis",
-    "prompt": "Diagnose a SerialGo shutdown stall. Unplugging port A triggers Stop(A); a later Send(B) on a healthy port also stalls. Both ports share one Hub. A driver warning reported a full receive buffer on A shortly before unplug. No panics or races were reported.\n\nThe registry uses a sync.RWMutex; attempts is an atomic counter. Only the methods shown touch the registry during this incident. The read loops run independently of the registry, and closing a port unblocks its Read.\n\nfunc (h *Hub) Send(id string, data []byte) error {\n    h.mu.RLock()\n    defer h.mu.RUnlock()\n    s := h.open[id]\n    if s == nil { return ErrOffline }\n    defer h.record(id)\n    return s.write(data)\n}\n\nfunc (h *Hub) record(id string) {\n    h.mu.RLock()\n    defer h.mu.RUnlock()\n    h.open[id].attempts.Add(1)\n}\n\nfunc (h *Hub) Stop(id string) {\n    h.mu.Lock()\n    s := h.open[id]\n    delete(h.open, id)\n    h.mu.Unlock()\n    if s != nil {\n        s.cancel()\n        s.port.Close()\n        s.wg.Wait()\n    }\n}\n\nLog, in time order:\ng17 Send(A) entered write\ng30 Stop(A) entered\ng17 write returned device gone\ng41 Send(B) entered\nwatchdog: Stop(A) pending for 30s\n\nTwo goroutine dumps 20s apart show identical waits (innermost frame first):\nE1: g11 port.Read <- readLoop(A)\nE2: g17 sync.(*RWMutex).RLock <- Hub.record(A) <- Hub.Send(A)\nE3: g41 sync.(*RWMutex).RLock <- Hub.Send(B)\nE4: g30 sync.(*RWMutex).Lock <- Hub.Stop(A)\nE5: g52 channel receive <- UI.awaitStop(A)\n\nRoot cause candidates:\nR1: Stop is joining the reader before closing the device, so the reader cannot finish.\nR2: Send(B) holds a read lock while stalled on its own driver, preventing Stop from removing A.\nR3: A pending registry writer blocks a nested read acquisition during Send's deferred cleanup while the original read lock remains held.\nR4: Stop deleted A between the write and accounting, so record is stuck accessing a removed entry.\n\nImpact candidates (assume no external intervention):\nI1: A is already removed and canceled; only its reader and the UI remain blocked.\nI2: Stop cannot reach cancellation or port close, and new sends on this Hub cannot enter even for healthy ports.\nI3: Only accounting stalls; the write error has already returned to Send's caller and future sends can proceed.\nI4: Stop eventually acquires the lock once later readers queue behind it, so only a transient delay is expected.\n\nReturn exactly one JSON object with only root_cause (one R ID string), evidence (an array of all and only E IDs of goroutines in the minimal circular wait, not downstream victims; no duplicates, any order), and impact (one I ID string). No prose.",
+    "prompt": "Diagnose a Go serial hub shutdown. Install replaces a device without waiting for readers of the previous device. Stop removes the current device. The completion channel returned by either operation must close once all leases on the removed device have been returned and its reader has exited. No installation reuses a *session. Each new session has its own context, done channel, zero WaitGroup count and read loop. Only these methods change lease counts. All map access is locked. Closing the device unblocks Read; the loop returns on cancellation. No driver errors, panics or data races occurred.\n\nfunc (h *Hub) Acquire(k string) (*session, func()) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    s := h.live[k]\n    s.leases.Add(1)\n    return s, sync.OnceFunc(func() { h.put(k) })\n}\nfunc (h *Hub) put(k string) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    if s := h.live[k]; s != nil { s.leases.Done() }\n}\nfunc (h *Hub) swap(k string, next *session) <-chan struct{} {\n    h.mu.Lock()\n    prev := h.live[k]\n    h.live[k] = next\n    h.mu.Unlock()\n    go func() {\n        prev.leases.Wait()\n        prev.cancel()\n        prev.port.Close()\n        <-prev.readerExited\n        close(prev.done)\n    }()\n    return prev.done\n}\n// Install(k, s) calls swap(k, s); Stop(k) calls swap(k, nil).\n\nComplete event record for A (initially session 7, no leases). Calls returned in the order shown without overlap. Lease names p,q,r denote distinct Acquire results. No further calls follow the snapshot.\nE1 Acquire A -> p on 7\nE2 Acquire A -> q on 7\nE3 return q via its release function\nE4 Install A -> session 8, draining 7\nE5 Acquire A -> r on 8\nE6 return p via its release function\nE7 Stop A -> draining 8\nE8 reader 8 exited, done 8 closed, r still held\nE9 shutdown goroutine for 7 in Wait; reader 7 in Read\n\nRoot cause candidates:\nR1: Replacement cleared the old table entry before the new reader started, so Acquire counted r against session 7.\nR2: Draining waits on the reader before canceling it; the same inversion on both sessions explains the old hang.\nR3: Release of q is suppressed because sync.OnceFunc is shared by both acquisitions on session 7.\nR4: A return is credited to the session at release rather than acquisition, leaving one count inflated and the other understated.\n\nImpact candidates (from this state):\nI1: Only session 7 is affected; session 8 has signaled completion but still keeps its device open until r is returned.\nI2: Session 7 has been canceled and only needs its blocked Read to notice cancellation. Session 8 was closed early.\nI3: Device 8 was closed with an outstanding lease. Session 7 cannot reach cancellation or Close, even if r is now released.\nI4: Releasing r now would decrement 8 below zero and panic, while 7 still leaks.\n\nReturn exactly one JSON object with only root_cause (one R ID string), evidence (the E IDs of all and only the acquisition and return events whose calls actually changed the counter of session 8, no duplicates, any order), and impact (one I ID string). No prose.",
     "design": {
-      "skills": "Reconstruct a shutdown wait cycle from Go defer ordering, RWMutex writer preference and goroutine dumps.",
-      "rationale": "The write has returned but Send has not. Distinguishing locks held from locks merely requested separates the two participants from blocked callers and ordinary device I/O.",
-      "risk": "The receive warning and pending reader suggest a driver hang. The trace fixes the acquisition order and identifies a separate blocked sender on the shared Hub."
+      "skills": "Reconstruct lease accounting across hot swap, deferred return, removal and asynchronous cleanup.",
+      "rationale": "The generation held by a caller and the one debited by its release callback differ. Reconstructing both counters explains a stalled drain and premature completion together.",
+      "risk": "The trace has no overlapping registry calls or zero-to-positive Add while Wait runs. The old reader is a symptom; a late release after Stop sees nil, not a negative counter."
     },
     "diagnosis": {
       "answer": {
-        "root_cause": "R3",
-        "evidence": ["E2", "E4"],
-        "impact": "I2"
+        "root_cause": "R4",
+        "evidence": [
+          "E5",
+          "E6"
+        ],
+        "impact": "I3"
       },
       "faulty_answers": [
         {
-          "root_cause": "R1",
-          "evidence": ["E2", "E4"],
-          "impact": "I2"
+          "root_cause": "R2",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3"
         },
         {
-          "root_cause": "R3",
-          "evidence": ["E2", "E3", "E4"],
-          "impact": "I2"
+          "root_cause": "R4",
+          "evidence": [
+            "E1",
+            "E5",
+            "E6"
+          ],
+          "impact": "I3"
         },
         {
-          "root_cause": "R3",
-          "evidence": ["E2", "E4"],
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
           "impact": "I4"
         }
       ],
-      "explanation": "Defers run in reverse order, so g17 calls record before releasing Send's read lock. The pending writer g30 needs that release and prevents record from acquiring another read lock. Neither can progress. g41 is waiting for its first lock, not holding one. Stop never reaches deletion, cancellation, Close or Wait; the blocked reader and UI do not complete the cycle."
+      "explanation": "E1 and E2 credit 7, E3 debits 7. E4 changes only the lookup. E5 increments 8 and E6 looks up 8 and decrements it instead of 7. Each release has a separate OnceFunc. Thus 8 can close with r held while 7 waits before cancellation. After E7 the lookup is nil, so returning r would fix neither counter."
     },
     "limits": {
       "output_bytes": 4096
@@ -407,51 +504,55 @@
   },
   {
     "id": "go-review-projector",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "review",
-    "difficulty": "hard",
+    "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this Go pipeline (context, sync and time imported). run is safe for parallel calls, returns promptly if its context is canceled and never panics. The caller owns in; it may leave in open and idle, or keep it ready. Results can be unordered. In normal operation the caller drains out. After parent cancellation or a worker error, both workers must be able to exit and the channels must close even if the caller stops receiving. Assume fair goroutine scheduling, not any priority among ready select cases.\n\nA worker must not take another input if the shared ctx was already canceled when it entered that iteration's input select. If cancellation races with the select, either outcome is allowed. Release each item's timeout resources promptly when run returns, before waiting on output. After closing out, send one final error (one of the run errors if any, otherwise the parent context error or nil as observed at finalization) and close done. The caller never closes out or done.\n\nfunc project(parent context.Context, in <-chan int, run func(context.Context, int) (int, error)) (<-chan int, <-chan error) {\n\tctx, cancel := context.WithCancel(parent)\n\tout := make(chan int)\n\tfirst := make(chan error, 1)\n\tdone := make(chan error, 1)\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 2; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tfor {\n\t\t\t\tselect {\n\t\t\t\tcase <-ctx.Done():\n\t\t\t\t\treturn\n\t\t\t\tcase item, ok := <-in:\n\t\t\t\t\tif !ok {\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t\tchild, stop := context.WithTimeout(ctx, time.Minute)\n\t\t\t\t\tdefer stop()\n\t\t\t\t\tv, err := run(child, item)\n\t\t\t\t\tif err != nil {\n\t\t\t\t\t\tselect {\n\t\t\t\t\t\tcase first <- err:\n\t\t\t\t\t\tdefault:\n\t\t\t\t\t\t}\n\t\t\t\t\t\tcancel()\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t\tselect {\n\t\t\t\t\tcase out <- v:\n\t\t\t\t\tcase <-parent.Done():\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}()\n\t}\n\tgo func() {\n\t\twg.Wait()\n\t\tdefer cancel()\n\t\tclose(out)\n\t\tvar err error\n\t\tselect {\n\t\tcase err = <-first:\n\t\tdefault:\n\t\t\terr = ctx.Err()\n\t\t}\n\t\tdone <- err\n\t\tclose(done)\n\t}()\n\treturn out, done\n}\n\nCandidates:\nA: If two workers fail together, the default branches can discard both errors, leaving only a context cancellation at finalization.\nB: A worker can remain blocked delivering a successful result after its peer fails and cancels the shared work.\nC: A parent cancellation can strand both workers at the input select when the owner leaves in open but idle.\nD: An already signaled shared cancellation can lose to an input that is ready at entry to the next iteration.\nE: Timeout resources from earlier successful items can remain active while the same worker waits for more input.\nF: If the first worker exits before the second Add, the temporary zero count lets the finalizer close out while the second worker is still sending.\nG: On normal completion with a live parent the deferred pipeline cancellation can be reported as the final error instead of nil.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
+    "prompt": "Review a proposed change to a Go image projection pipeline (context, sync imported). It now returns borrowed Results instead of copied pixels. Two workers read from a caller-owned input, which may be left open and idle. The caller drains out normally but may stop on cancellation. Parent cancellation or either worker failing must let the pipeline shut down even with no receivers. Assume finite input, fair goroutine scheduling, no panics (even a repeated Close returns promptly, but is a violation) and no preference among ready select cases.\n\nopen promptly returns a distinct *Frame, or nil and an error. render promptly returns a view into that frame or an error. Both respect cancellation. Close tolerates nil. Evaluate frame ownership even for executions with no concurrent accesses to the worker variables. Close releases the frame immediately, invalidating any view; it must be called exactly once per acquired frame. A successful send transfers ownership: the caller may use that Result even after out closes and calls its Release exactly once when done. Otherwise the pipeline must close the frame before its worker exits. Finalization must not wait for consumers to release delivered results. After closing out, report one worker error if any, otherwise the parent error (or nil). Both output channels must then be closed. The caller never closes either.\n\ntype Result struct { Pixels []byte; Release func() }\n\nfunc pack(ctx context.Context, f *Frame, release func()) (Result, error) {\n    view, err := render(ctx, f)\n    return Result{view, release}, err\n}\n\nfunc publish(ctx context.Context, out chan<- Result, f *Frame, release func()) (err error) {\n    defer func() {\n        if err != nil { f.Close() }\n    }()\n    result, err := pack(ctx, f, release)\n    if err != nil { return err }\n    select {\n    case <-ctx.Done(): return ctx.Err()\n    case out <- result: return nil\n    }\n}\n\nfunc worker(ctx context.Context, in <-chan int, out chan<- Result) error {\n    var f *Frame\n    var err error\n    for {\n        select {\n        case <-ctx.Done(): return ctx.Err()\n        case id, ok := <-in:\n            if !ok { return nil }\n            f, err = open(ctx, id)\n            if err != nil { return err }\n            var once sync.Once\n            release := func() { once.Do(f.Close) }\n            if err = publish(ctx, out, f, release); err != nil {\n                release()\n                return err\n            }\n        }\n    }\n}\n\nfunc project(parent context.Context, in <-chan int) (<-chan Result, <-chan error) {\n    ctx, cancel := context.WithCancel(parent)\n    out := make(chan Result)\n    first := make(chan error, 1)\n    done := make(chan error, 1)\n    var wg sync.WaitGroup\n    for i := 0; i < 2; i++ {\n        wg.Add(1)\n        go func() {\n            defer wg.Done()\n            if err := worker(ctx, in, out); err != nil {\n                select { case first <- err: default: }\n                cancel()\n            }\n        }()\n    }\n    go func() {\n        wg.Wait()\n        close(out)\n        cancel()\n        select {\n        case err := <-first: done <- err\n        default: done <- ctx.Err()\n        }\n        close(done)\n    }()\n    return out, done\n}\n\nCandidates:\nA: Even waiting until out closes and then releasing Results in receive order, a caller can invalidate another received Result before using its pixels.\nB: Even if cancellation wins the output select and no caller ever receives that frame, the frame can be closed twice.\nC: If render fails, pack returns a non-nil Release that the worker never learns about, so the failed frame is leaked.\nD: A worker error can leave the peer stuck in publish waiting forever for an output receiver even after ctx is canceled.\nE: With a live parent and every item delivered successfully, done can report context.Canceled.\nF: Two near-simultaneous open errors can both be dropped, letting ctx.Err() displace both worker errors.\nG: If one worker exits before the second Add, the finalizer can close out before the second send because WaitGroup permits a transient zero count.\nH: Once a worker has returned, all its successful Release callbacks share the same sync.Once, so at most one can invoke Close.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
     "design": {
-      "skills": "Trace cancellation through a two-worker pipeline, delayed timer cleanup and error handoff.",
-      "rationale": "B waits on parent rather than the canceled child; D has two ready cases without priority; E defers per-item stops to worker exit.",
-      "risk": "Fair scheduling is not select priority. A buffered slot retains one error, input observes cancellation, Wait begins after both Adds, and final cancellation runs after reporting."
+      "skills": "Trace ownership across closures, a named error result, cancellation, worker cleanup and final error selection.",
+      "rationale": "A: each once is new but the closure reads the worker's reused f. Sequential releases after two receives suffice. B: publish closes f on error before worker calls release through a distinct path. E: finalization cancels ctx before reading its fallback error.",
+      "risk": "Render failure uses both cleanup paths, not neither. The output select observes shared cancellation. A buffered error survives until after Wait, which begins only after both Adds. Each iteration allocates its own Once, not its own frame variable."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "If two workers fail together, the default branches can discard both errors, leaving only a context cancellation at finalization."
+          "description": "Even waiting until out closes and then releasing Results in receive order, a caller can invalidate another received Result before using its pixels."
         },
         {
           "id": "B",
-          "description": "A worker can remain blocked delivering a successful result after its peer fails and cancels the shared work."
+          "description": "Even if cancellation wins the output select and no caller ever receives that frame, the frame can be closed twice."
         },
         {
           "id": "C",
-          "description": "A parent cancellation can strand both workers at the input select when the owner leaves in open but idle."
+          "description": "If render fails, pack returns a non-nil Release that the worker never learns about, so the failed frame is leaked."
         },
         {
           "id": "D",
-          "description": "An already signaled shared cancellation can lose to an input that is ready at entry to the next iteration."
+          "description": "A worker error can leave the peer stuck in publish waiting forever for an output receiver even after ctx is canceled."
         },
         {
           "id": "E",
-          "description": "Timeout resources from earlier successful items can remain active while the same worker waits for more input."
+          "description": "With a live parent and every item delivered successfully, done can report context.Canceled."
         },
         {
           "id": "F",
-          "description": "If the first worker exits before the second Add, the temporary zero count lets the finalizer close out while the second worker is still sending."
+          "description": "Two near-simultaneous open errors can both be dropped, letting ctx.Err() displace both worker errors."
         },
         {
           "id": "G",
-          "description": "On normal completion with a live parent the deferred pipeline cancellation can be reported as the final error instead of nil."
+          "description": "If one worker exits before the second Add, the finalizer can close out before the second send because WaitGroup permits a transient zero count."
+        },
+        {
+          "id": "H",
+          "description": "Once a worker has returned, all its successful Release callbacks share the same sync.Once, so at most one can invoke Close."
         }
       ],
       "answer_ids": [
+        "A",
         "B",
-        "D",
         "E"
       ],
       "scoring": {
@@ -462,13 +563,13 @@
       "faulty_answers": [
         {
           "selected_ids": [
-            "B",
-            "D"
+            "A",
+            "B"
           ]
         },
         {
           "selected_ids": [
-            "B",
+            "A",
             "E"
           ]
         },
@@ -476,16 +577,24 @@
           "selected_ids": [
             "A",
             "B",
-            "D",
+            "C",
             "E"
           ]
         },
         {
           "selected_ids": [
+            "A",
             "B",
-            "D",
             "E",
             "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "E",
+            "H"
           ]
         }
       ]
@@ -496,50 +605,54 @@
   },
   {
     "id": "go-review-routes",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "Go",
     "category": "review",
     "difficulty": "hard",
     "kind": "review",
-    "prompt": "Review this Go routing registry (maps, slices and sync/atomic imported). A single registry created by New is shared by concurrent callers. Put must atomically install the entire supplied batch, preserving unrelated keys; even simultaneous calls must behave as if serialized in some order. A caller holds its batch and all nested data immutable only until Put returns. A Lookup result belongs to its caller, who may modify existing elements or append. Resolve must return the first backend for each of two names from one coherent snapshot; the empty string denotes no backend. Every call must be data-race free under that usage. Keys and backend names are nonempty; lists may be empty. There are no other accesses to internal state.\n\ntype table map[string][]string\n\ntype Registry struct {\n\tlive atomic.Pointer[table]\n}\n\nfunc New() *Registry {\n\tr := new(Registry)\n\tt := make(table)\n\tr.live.Store(&t)\n\treturn r\n}\n\nfunc (r *Registry) Put(batch map[string][]string) {\n\tnext := maps.Clone(*r.live.Load())\n\tfor k, v := range batch {\n\t\tnext[k] = slices.Clone(v)\n\t}\n\tr.live.Store(&next)\n}\n\nfunc (r *Registry) Lookup(key string) []string {\n\tv := (*r.live.Load())[key]\n\treturn v[:len(v):len(v)]\n}\n\nfunc (r *Registry) Resolve(a, b string) (string, string) {\n\tfirst := func(k string) string {\n\t\tv := (*r.live.Load())[k]\n\t\tif len(v) == 0 {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn v[0]\n\t}\n\treturn first(a), first(b)\n}\n\nCandidates:\nA: Overlapping Put calls with disjoint batches can both return successfully while one batch disappears.\nB: With no Lookup calls, replacing an existing key in a cloned map can overwrite the older snapshot's backend elements during Resolve.\nC: A caller changing an existing element of a Lookup result can alter future resolutions despite the capacity cap.\nD: For nonempty batch entries, editing the original slice elements after Put returns can alter the published backend list because only the slice header was copied.\nE: An absent key can make Lookup panic because the three-index slice expression cannot use a nil slice.\nF: One concurrent Put replacing both names can make Resolve return a pair that never existed in any published table.\nG: A reader loading a newly published pointer may observe the new map before the publishing goroutine's final batch assignment becomes visible.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
+    "prompt": "Review this Go routing registry. New installs a private empty table. Concurrent Add and Ban must behave as if serialized, even on the same key. Add appends the supplied names in order (duplicates allowed); Ban removes all occurrences of one name. Empty and absent are equivalent. Each successful change, and no no-op, must notify exactly once with the new list for that change. Notifications may arrive out of order. A reader may retain a snapshot indefinitely. After Add returns its caller may edit its input. Notification handlers can edit their argument immediately or retain it. No other access to internals. All names are nonempty. Imports: maps, slices, sync/atomic.\n\ntype table map[string][]string\ntype Registry struct {\n    live atomic.Pointer[table]\n    notify func(string, []string) // safe for concurrent calls\n}\n\nfunc (r *Registry) update(k string, f func([]string) []string) {\n    base := r.live.Load()\n    list := f((*base)[k])\n    for {\n        if slices.Equal(list, (*base)[k]) { return }\n        next := maps.Clone(*base)\n        next[k] = list\n        if r.live.CompareAndSwap(base, &next) {\n            r.notify(k, list[:len(list):len(list)])\n            return\n        }\n        base = r.live.Load()\n    }\n}\n\nfunc (r *Registry) Add(k string, names []string) {\n    r.update(k, func(old []string) []string {\n        return append(old[:len(old):len(old)], names...)\n    })\n}\n\nfunc (r *Registry) Ban(k, name string) {\n    r.update(k, func(old []string) []string {\n        return slices.DeleteFunc(old, func(s string) bool { return s == name })\n    })\n}\n\nfunc (r *Registry) Snapshot() func(string) string {\n    t := *r.live.Load()\n    return func(k string) string {\n        if len(t[k]) == 0 { return \"\" }\n        return t[k][0]\n    }\n}\n\nCandidates:\nA: With read-only handlers and only Add calls on distinct keys, losing the first CAS can erase another writer's newly added key on retry.\nB: With read-only handlers, two concurrent Add calls appending the same single name to the same empty key can leave only one copy and cause just one notification.\nC: With no overlap or handler edits, banning the first of two distinct backends can change an already retained Snapshot.\nD: After Add to an absent key, replacing an element in the caller's nonempty input slice can change a later Snapshot.\nE: With no Ban calls, appending a name directly to the full slice received by a handler, without editing existing elements, can change a published backend.\nF: With no Ban calls, a notification handler can change the first backend seen by a Snapshot captured after publication but before the handler ran.\nG: Even with read-only handlers and Add as the sole writer, invoking one captured Snapshot on two keys can read two different table versions.\nH: A Ban removing the last backend can skip its notification because the equality check compares the already truncated list against itself.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
     "design": {
-      "skills": "Review atomic publication, snapshot consistency and slice ownership across an API boundary.",
-      "rationale": "A lacks writer serialization; C can mutate shared elements in place; F can read across two versions. Each failure is observable independently.",
-      "risk": "Atomic publication orders initialization, not a read-modify-write transaction. Put clones incoming slices and replaces whole entries. Zero bounds on a nil slice are valid."
+      "skills": "Review a CAS-based copy-on-write registry with edit callbacks, snapshot readers and downstream notifications.",
+      "rationale": "B: both additions derive the same one-element list. On retry equality turns one into a no-op. C: DeleteFunc shifts survivors in the published backing array before CAS. F: the handler receives writable elements from the installed list.",
+      "risk": "A reload preserves unrelated keys, not the same-key edit. Full slicing forces nonempty Add and handler append to allocate but does not protect element writes. Snapshot loads once. DeleteFunc does not shorten the map's stored slice header, so removing the last element still changes length."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "Overlapping Put calls with disjoint batches can both return successfully while one batch disappears."
+          "description": "With read-only handlers and only Add calls on distinct keys, losing the first CAS can erase another writer's newly added key on retry."
         },
         {
           "id": "B",
-          "description": "With no Lookup calls, replacing an existing key in a cloned map can overwrite the older snapshot's backend elements during Resolve."
+          "description": "With read-only handlers, two concurrent Add calls appending the same single name to the same empty key can leave only one copy and cause just one notification."
         },
         {
           "id": "C",
-          "description": "A caller changing an existing element of a Lookup result can alter future resolutions despite the capacity cap."
+          "description": "With no overlap or handler edits, banning the first of two distinct backends can change an already retained Snapshot."
         },
         {
           "id": "D",
-          "description": "For nonempty batch entries, editing the original slice elements after Put returns can alter the published backend list because only the slice header was copied."
+          "description": "After Add to an absent key, replacing an element in the caller's nonempty input slice can change a later Snapshot."
         },
         {
           "id": "E",
-          "description": "An absent key can make Lookup panic because the three-index slice expression cannot use a nil slice."
+          "description": "With no Ban calls, appending a name directly to the full slice received by a handler, without editing existing elements, can change a published backend."
         },
         {
           "id": "F",
-          "description": "One concurrent Put replacing both names can make Resolve return a pair that never existed in any published table."
+          "description": "With no Ban calls, a notification handler can change the first backend seen by a Snapshot captured after publication but before the handler ran."
         },
         {
           "id": "G",
-          "description": "A reader loading a newly published pointer may observe the new map before the publishing goroutine's final batch assignment becomes visible."
+          "description": "Even with read-only handlers and Add as the sole writer, invoking one captured Snapshot on two keys can read two different table versions."
+        },
+        {
+          "id": "H",
+          "description": "A Ban removing the last backend can skip its notification because the equality check compares the already truncated list against itself."
         }
       ],
       "answer_ids": [
-        "A",
+        "B",
         "C",
         "F"
       ],
@@ -551,7 +664,7 @@
       "faulty_answers": [
         {
           "selected_ids": [
-            "A",
+            "B",
             "C"
           ]
         },
@@ -563,18 +676,18 @@
         },
         {
           "selected_ids": [
-            "A",
             "B",
             "C",
-            "F"
+            "F",
+            "H"
           ]
         },
         {
           "selected_ids": [
             "A",
+            "B",
             "C",
-            "F",
-            "G"
+            "F"
           ]
         }
       ]

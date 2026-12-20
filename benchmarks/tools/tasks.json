@@ -34,15 +34,15 @@
   },
   {
     "id": "tool-pipeline-exit",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "medium",
     "kind": "tool",
-    "prompt": "Audit the Bash pipeline in ci/build debug.sh for run R-17. Read the script at that run and the captured pipeline trace once each, in either order or together. Do not rerun it. Return only a JSON object with build_dir (the single directory argument after -C, without shell quoting), failed_commands (array of command names with nonzero status, in pipeline order), script_exit (integer exit status as written) and pipefail_exit (integer status of the same pipeline with pipefail enabled). No extra calls, keys or prose.",
+    "prompt": "Audit the Bash pipeline for run R-17. Read the script at the exact path \"ci/build debug.sh\" (including the space) at that run and the captured pipeline trace once each, in either order or together. Do not rerun it. Return only a JSON object with build_dir (the single directory argument after -C, without shell quoting), failed_commands (array of command names with nonzero status, in pipeline order), script_exit (integer exit status as written) and pipefail_exit (integer status if the script enabled pipefail instead). No extra calls, keys or prose.",
     "design": {
       "skills": "Combine two independent reads, parse quoted Bash arguments and interpret PIPESTATUS.",
-      "rationale": "The final log writer succeeds even though the build and filter both return nonzero.",
+      "rationale": "A successful filter separates the two failures and the final log writer masks both.",
       "risk": "With pipefail the rightmost nonzero status wins, not the first or largest status."
     },
     "tool": {
@@ -54,8 +54,8 @@
       ],
       "max_calls": 2,
       "fixtures": [
-        {"id": "script", "name": "read_file", "arguments": {"run": "R-17", "path": "ci/build debug.sh"}, "result": {"text": "#!/usr/bin/env bash\nset +o pipefail\nout='build dir/debug'\nmake -C \"$out\" 2>&1 | grep -F 'error:' | tee 'logs/build debug.log'\n"}, "requires": []},
-        {"id": "trace", "name": "pipeline_trace", "arguments": {"run": "R-17"}, "result": {"PIPESTATUS": [2, 1, 0], "stdout_bytes": 0}, "requires": []}
+        {"id": "script", "name": "read_file", "arguments": {"run": "R-17", "path": "ci/build debug.sh"}, "result": {"text": "#!/usr/bin/env bash\nset +o pipefail\nout='build dir/debug'\nmake -C \"$out\" 2>&1 | sed 's/^build: //' | grep -F 'error:' | tee 'logs/build debug.log'\n"}, "requires": []},
+        {"id": "trace", "name": "pipeline_trace", "arguments": {"run": "R-17"}, "result": {"PIPESTATUS": [2, 0, 1, 0], "stdout_bytes": 0}, "requires": []}
       ],
       "finish": {"build_dir": "build dir/debug", "failed_commands": ["make", "grep"], "script_exit": 0, "pipefail_exit": 1},
       "reference_transcript": [["script", "trace"]],
@@ -69,16 +69,16 @@
   },
   {
     "id": "tool-route-handler",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "medium",
     "kind": "tool",
-    "prompt": "Trace POST /v2/items in the Go server when storage returns store.ErrDuplicate. Locate registrations once, either by literal search for the path alone under server or by route index for that path. Ignore tests. Read the production handler definition and then the local helper it delegates error handling to, using the package from the registration. Do not inspect unrelated definitions. Return only a JSON object with handler (unqualified function name), handler_file and helper_file (repository paths), and status (integer HTTP code actually sent). Wait for each lookup before following its result. No extra calls, keys or prose.",
+    "prompt": "Trace POST /v2/items in the Go server when storage returns store.ErrDuplicate. The store errors are distinct errors.New sentinels. Locate registrations once, either by literal search for the path alone in directory \"server\" or by route index for that path. Ignore tests. Read the production handler definition and then the local helper it delegates error handling to, using the package from the registration. Return only a JSON object with handler (unqualified function name), handler_file and helper_file (repository paths), and status (integer HTTP code actually sent). Wait for each lookup before following its result. No extra calls, keys or prose.",
     "design": {
-      "skills": "Search code, distinguish methods and test doubles, then follow a call across Go source files.",
-      "rationale": "The registered handler delegates all storage errors to a shared mapper with a fallback status.",
-      "risk": "The test router registers the same method and path but uses a different handler."
+      "skills": "Disambiguate Go registrations and follow a wrapped sentinel across function boundaries.",
+      "rationale": "The mapper distinguishes bare conflicts from failures carrying context; only one branch unwraps the error.",
+      "risk": "The test router shadows the same endpoint, and matching the first occurrence of the sentinel misses the wrapper."
     },
     "tool": {
       "scenario": "code_search",
@@ -104,75 +104,89 @@
             ]}}
           ]
         },
-        {"id": "handler", "name": "read_definition", "arguments": {"package": "api", "function": "addItem"}, "result": {"path": "server/create.go", "source": "func addItem(c Context) {\n    if err := store.Insert(c.Body()); err != nil {\n        sendFailure(c, err)\n        return\n    }\n    c.Status(201)\n}"}, "requires": ["routes"]},
-        {"id": "helper", "name": "read_definition", "arguments": {"package": "api", "function": "sendFailure"}, "result": {"path": "server/respond.go", "source": "func sendFailure(c Context, err error) {\n    code := 500\n    switch err {\n    case store.ErrInvalid: code = 422\n    case store.ErrDuplicate: code = 409\n    }\n    c.Status(code)\n}"}, "requires": ["handler"]}
+        {"id": "handler", "name": "read_definition", "arguments": {"package": "api", "function": "addItem"}, "result": {"path": "server/create.go", "source": "func addItem(c Context) {\n    if err := store.Insert(c.Body()); err != nil {\n        sendFailure(c, fmt.Errorf(\"insert: %w\", err))\n        return\n    }\n    c.Status(201)\n}"}, "requires": ["routes"]},
+        {"id": "helper", "name": "read_definition", "arguments": {"package": "api", "function": "sendFailure"}, "result": {"path": "server/respond.go", "source": "func sendFailure(c Context, err error) {\n    code := 500\n    switch {\n    case err == store.ErrDuplicate: code = 409\n    case errors.Is(err, store.ErrInvalid), errors.Is(err, store.ErrDuplicate): code = 422\n    }\n    c.Status(code)\n}"}, "requires": ["handler"]}
       ],
-      "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 409},
+      "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 422},
       "reference_transcript": [["routes"], ["handler"], ["helper"]],
       "faulty_transcripts": [
-        {"rounds": [["routes"], ["handler", "helper"]], "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 409}, "description": "Guess the helper before seeing the handler body."},
-        {"rounds": [["routes"], ["handler"], ["helper"]], "finish": {"handler": "fakeCreate", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 409}, "description": "Report the test double as the live endpoint."},
-        {"rounds": [["routes"], ["handler"], ["helper"]], "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 201}, "description": "Follow the success path despite the early return."}
+        {"rounds": [["routes"], ["handler", "helper"]], "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 422}, "description": "Guess the helper before seeing the handler body."},
+        {"rounds": [["routes"], ["handler"], ["helper"]], "finish": {"handler": "fakeCreate", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 422}, "description": "Report the test double as the live endpoint."},
+        {"rounds": [["routes"], ["handler"], ["helper"]], "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 409}, "description": "Compare the original sentinel instead of the wrapped error."},
+        {"rounds": [["routes"], ["handler"], ["helper"]], "finish": {"handler": "addItem", "handler_file": "server/create.go", "helper_file": "server/respond.go", "status": 500}, "description": "Miss the sentinel behind the wrapping error."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-change-gate",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
-    "difficulty": "medium",
+    "difficulty": "hard",
     "kind": "tool",
-    "prompt": "Check pull request 73. To capture one live snapshot, fetch its changed files and CI suite rules in parallel in a single assistant message. For each changed path, including both sides of renames, select every rule whose prefix matches. Run the union of suites once on the returned head commit, with unique suite IDs sorted ascending. A failure blocks merging only if the suite is required. Return only a JSON object with head (string), failed (all failing suite IDs sorted ascending), and mergeable (boolean). No other calls, keys or prose.",
+    "prompt": "Check pull request 73. Fetch its diff and CI rules together in one assistant message to capture one live snapshot. Treat both sides of renames as changed paths. For each (path, suite) use the last rule whose prefix matches that path for that suite; no match means skip. Include every suite selected as advisory or required by any path. A suite is required if any path requires it. Run one batch on the returned head, listing unique suite IDs sorted ascending. Retry records may arrive out of order: only the highest attempt number per suite counts; nonzero exit means failure. Return only a JSON object with head (string), failed (all failing suite IDs), blocking (required failures) and mergeable (boolean: no blockers). Sort both arrays ascending. No other calls, keys or prose.",
     "design": {
-      "skills": "Fan out snapshot reads and join path and policy data to select a test run.",
-      "rationale": "A rename crosses ownership boundaries; overlapping rules must not duplicate a suite.",
-      "risk": "An advisory failure must be reported even when it does not block the merge."
+      "skills": "Join a live diff and policy, resolve per-path overrides, aggregate requirements and reconcile retries.",
+      "rationale": "The old path of a rename retains a requirement downgraded at the new path. A generated file has separate exclusions.",
+      "risk": "Applying overrides globally drops a needed suite; stale attempts and advisory failures distort the blocking set."
     },
     "tool": {
       "scenario": "dependencies",
       "schemas": [
         {"type": "function", "function": {"name": "changed_files", "description": "Read the current PR head and repository-relative paths in its diff.", "parameters": {"type": "object", "properties": {"pr": {"type": "integer", "minimum": 1}}, "required": ["pr"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "suite_rules", "description": "Read path prefixes, suite IDs and merge requirements for a PR.", "parameters": {"type": "object", "properties": {"pr": {"type": "integer", "minimum": 1}}, "required": ["pr"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "run_suites", "description": "Run a simulated CI batch on an exact commit and return individual suite exit codes.", "parameters": {"type": "object", "properties": {"commit": {"type": "string"}, "suites": {"type": "array", "items": {"type": "string"}}}, "required": ["commit", "suites"], "additionalProperties": false}}}
+        {"type": "function", "function": {"name": "run_suites", "description": "Run a simulated CI batch on an exact commit and return attempt records including automatic retries.", "parameters": {"type": "object", "properties": {"commit": {"type": "string"}, "suites": {"type": "array", "items": {"type": "string"}}}, "required": ["commit", "suites"], "additionalProperties": false}}}
       ],
       "max_calls": 3,
       "fixtures": [
-        {"id": "diff", "name": "changed_files", "arguments": {"pr": 73}, "result": {"head": "6e81a0b", "files": [{"status": "renamed", "old_path": "src/web/date.ts", "path": "src/core/date.ts"}, {"status": "modified", "path": "src/core/index.ts"}]}, "requires": [], "parallel": "snapshot"},
+        {"id": "diff", "name": "changed_files", "arguments": {"pr": 73}, "result": {"head": "6e81a0b", "files": [{"status": "renamed", "old_path": "src/web/date.ts", "path": "src/core/date.ts"}, {"status": "modified", "path": "src/core/generated/types.ts"}]}, "requires": [], "parallel": "snapshot"},
         {
           "id": "rules", "name": "suite_rules", "arguments": {"pr": 73},
           "result": {"rules": [
-            {"prefix": "src/web/", "suite": "ui", "required": false},
-            {"prefix": "docs/", "suite": "links", "required": true},
-            {"prefix": "src/", "suite": "types", "required": true},
-            {"prefix": "src/core/", "suite": "core", "required": true}
+            {"prefix": "src/", "suite": "types", "mode": "required"},
+            {"prefix": "src/web/", "suite": "ui", "mode": "advisory"},
+            {"prefix": "src/core/", "suite": "types", "mode": "advisory"},
+            {"prefix": "src/core/", "suite": "core", "mode": "required"},
+            {"prefix": "src/core/generated/", "suite": "core", "mode": "skip"},
+            {"prefix": "src/core/generated/", "suite": "schema", "mode": "required"},
+            {"prefix": "docs/", "suite": "links", "mode": "required"}
           ]}, "requires": [], "parallel": "snapshot"
         },
-        {"id": "checks", "name": "run_suites", "arguments": {"commit": "6e81a0b", "suites": ["core", "types", "ui"]}, "result": {"exit_codes": {"ui": 1, "core": 0, "types": 0}}, "requires": ["diff", "rules"]}
+        {
+          "id": "checks", "name": "run_suites", "arguments": {"commit": "6e81a0b", "suites": ["core", "schema", "types", "ui"]},
+          "result": {"attempts": [
+            {"suite": "core", "attempt": 2, "exit_code": 0},
+            {"suite": "ui", "attempt": 1, "exit_code": 1},
+            {"suite": "schema", "attempt": 1, "exit_code": 0},
+            {"suite": "types", "attempt": 1, "exit_code": 2},
+            {"suite": "core", "attempt": 1, "exit_code": 124}
+          ]}, "requires": ["diff", "rules"]
+        }
       ],
-      "finish": {"head": "6e81a0b", "failed": ["ui"], "mergeable": true},
+      "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false},
       "reference_transcript": [["diff", "rules"], ["checks"]],
       "faulty_transcripts": [
-        {"rounds": [["diff"], ["rules"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["ui"], "mergeable": true}, "description": "Combine a diff and policy from separate live snapshots."},
-        {"rounds": [["diff", "rules", "checks"]], "finish": {"head": "6e81a0b", "failed": ["ui"], "mergeable": true}, "description": "Launch a test batch before its commit and suite set are known."},
-        {"rounds": [["rules", "diff"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["ui"], "mergeable": false}, "description": "Block the merge on an advisory suite."}
+        {"rounds": [["diff"], ["rules"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false}, "description": "Combine a diff and policy from separate live snapshots."},
+        {"rounds": [["diff", "rules", "checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false}, "description": "Launch a batch before its commit and suite set are known."},
+        {"rounds": [["rules", "diff"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": [], "mergeable": true}, "description": "Apply the downgrade at the new path to both sides of the rename."},
+        {"rounds": [["diff", "rules"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["core", "types", "ui"], "blocking": ["core", "types"], "mergeable": false}, "description": "Count a superseded timeout as the final core status."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-config-resolution",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
-    "difficulty": "hard",
+    "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Determine the Python worker count for deployment blue without launching it. Search the repository for the literal --workers, open the production CLI file and follow its imported worker resolver to its source file (dotted Python modules map to slash-separated .py files). Independently read the deployment launch record. Once you have the resolver and launch record, read only the config file selected at launch and the container's CPU quota if the code needs it. Independent reads may be batched; wait for earlier results for dependent calls. Return only a JSON object with resolver_file (path), source (one of cli, env, config, default for the raw setting), raw (integer before auto-sizing) and workers (final integer). No extra calls, keys or prose.",
+    "prompt": "Determine the Python worker count for deployment blue without launching it. Search for the literal --workers, open the production CLI file from the matches, then follow its imported worker resolver to its source (dotted modules map to slash-separated .py files). Independently read the launch record, then fetch both the JSON file named by --config and the quota snapshot for the returned container. These reads need not wait for the code. Interleave or batch independent calls freely; wait for the results identifying each file or container. Treat the launch environment as complete and the CPU callback as returning the quota snapshot unchanged. Return only a JSON object with resolver_file (path), source (cli, env, config or default for the raw setting), raw (integer before sizing) and workers (final integer). No extra calls, keys or prose.",
     "design": {
-      "skills": "Trace a CLI flag across Python files, resolve deployment precedence and evaluate quota-based sizing.",
-      "rationale": "The flag is absent, but an environment override of zero is present and selects a runtime sizing path.",
-      "risk": "Treating zero as missing, using host CPU count or truncating a fractional quota changes the answer."
+      "skills": "Follow a Python import and join independent deployment data with layered pool settings and hierarchical CPU limits.",
+      "rationale": "A pool-specific zero overrides a global worker count. The selected pool inherits a reserve but overrides the concurrency multiplier.",
+      "risk": "Ignoring the tighter parent quota, rounding down or using only the pool overrides produces the wrong capacity."
     },
     "tool": {
       "scenario": "code_search",
@@ -180,46 +194,48 @@
         {"type": "function", "function": {"name": "search_code", "description": "Search all tracked files for a literal substring, returning path and line.", "parameters": {"type": "object", "properties": {"literal": {"type": "string"}}, "required": ["literal"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "read_file", "description": "Open one file from the deployed repository by literal relative path, including spaces.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "launch_record", "description": "Read the actual CLI arguments, environment and container ID for a deployment.", "parameters": {"type": "object", "properties": {"deployment": {"type": "string"}}, "required": ["deployment"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "cpu_quota", "description": "Read a container's quota and period in microseconds plus host CPU count.", "parameters": {"type": "object", "properties": {"container": {"type": "string"}}, "required": ["container"], "additionalProperties": false}}}
+        {"type": "function", "function": {"name": "cpu_quota", "description": "Read affinity, host CPU count and cgroup [quota_us, period_us] pairs from container to root. A negative quota means unlimited.", "parameters": {"type": "object", "properties": {"container": {"type": "string"}}, "required": ["container"], "additionalProperties": false}}}
       ],
       "max_calls": 6,
       "fixtures": [
         {"id": "search", "name": "search_code", "arguments": {"literal": "--workers"}, "result": {"matches": [{"path": "tests/test_args.py", "line": "assert parse(['--workers', '8']).workers == 8"}, {"path": "app/cli.py", "line": "p.add_argument('--workers', type=int)"}]}, "requires": []},
-        {"id": "launch", "name": "launch_record", "arguments": {"deployment": "blue"}, "result": {"argv": ["--config", "profiles/blue pool.json"], "env": {"APP_WORKERS": "0", "WEB_CONCURRENCY": "6"}, "container": "ctr-812"}, "requires": []},
-        {"id": "cli", "name": "read_file", "arguments": {"path": "app/cli.py"}, "result": {"text": "import argparse, json, os\nfrom app.pool.size import resolve_workers as size\nfrom app.runtime import cpu_quota, serve\np = argparse.ArgumentParser()\np.add_argument('--workers', type=int)\np.add_argument('--config', default='profiles/default.json')\nargs = p.parse_args()\nwith open(args.config) as f:\n    cfg = json.load(f)\nserve(size(args.workers, os.environ, cfg, cpu_quota))\n"}, "requires": ["search"]},
-        {"id": "resolver", "name": "read_file", "arguments": {"path": "app/pool/size.py"}, "result": {"text": "def resolve_workers(flag, env, cfg, quota):\n    raw = flag if flag is not None else int(env.get('APP_WORKERS', cfg.get('workers', 2)))\n    if raw != 0:\n        return raw\n    us, period = quota()\n    return min(cfg['max_workers'], (us + period - 1) // period)\n"}, "requires": ["cli"]},
-        {"id": "config", "name": "read_file", "arguments": {"path": "profiles/blue pool.json"}, "result": {"text": "{\"workers\": 5, \"max_workers\": 4}"}, "requires": ["resolver", "launch"]},
-        {"id": "quota", "name": "cpu_quota", "arguments": {"container": "ctr-812"}, "result": {"quota_us": 225000, "period_us": 100000, "host_cpus": 16}, "requires": ["resolver", "launch"]}
+        {"id": "launch", "name": "launch_record", "arguments": {"deployment": "blue"}, "result": {"argv": ["--config", "profiles/blue pool.json", "--pool", "batch"], "env": {"APP_WORKERS": "6", "APP_BATCH_WORKERS": "0", "APP_POOL": "web"}, "container": "ctr-812"}, "requires": []},
+        {"id": "cli", "name": "read_file", "arguments": {"path": "app/cli.py"}, "result": {"text": "import argparse, json, os\nfrom app.pool.size import resolve_workers as size\nfrom app.runtime import cpu_quota, serve\np = argparse.ArgumentParser()\np.add_argument('--workers', type=int)\np.add_argument('--pool', default=os.getenv('APP_POOL', 'web'))\np.add_argument('--config', default='profiles/default.json')\nargs = p.parse_args()\nwith open(args.config) as f:\n    cfg = json.load(f)\nopts = {**cfg['defaults'], **cfg['pools'][args.pool]}\nserve(size(args.workers, args.pool, os.environ, opts, cpu_quota))\n"}, "requires": ["search"]},
+        {"id": "resolver", "name": "read_file", "arguments": {"path": "app/pool/size.py"}, "result": {"text": "def resolve_workers(flag, pool, env, opts, quota):\n    key = 'APP_' + pool.upper() + '_WORKERS'\n    fallback = env.get('APP_WORKERS', opts.get('workers', 2))\n    raw = flag if flag is not None else int(env.get(key, fallback))\n    if raw != 0:\n        return raw\n    cpu = quota()\n    caps = [(q + p - 1) // p for q, p in cpu['limits'] if q >= 0]\n    slots = min([len(cpu['affinity'])] + caps) - opts['reserve']\n    return min(opts['max_workers'], max(1, slots) * opts['per_cpu'])\n"}, "requires": ["cli"]},
+        {"id": "config", "name": "read_file", "arguments": {"path": "profiles/blue pool.json"}, "result": {"text": "{\"defaults\": {\"workers\": 5, \"per_cpu\": 1, \"reserve\": 1, \"max_workers\": 7}, \"pools\": {\"web\": {\"reserve\": 0}, \"batch\": {\"per_cpu\": 2}}}"}, "requires": ["launch"]},
+        {"id": "quota", "name": "cpu_quota", "arguments": {"container": "ctr-812"}, "result": {"limits": [[200000, 50000], [225000, 100000], [-1, 100000]], "affinity": [2, 3, 4, 6, 7], "host_cpus": 16}, "requires": ["launch"]}
       ],
-      "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 3},
-      "reference_transcript": [["search", "launch"], ["cli"], ["resolver"], ["config", "quota"]],
+      "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4},
+      "reference_transcript": [["search", "launch"], ["cli"], ["resolver", "config", "quota"]],
       "faulty_transcripts": [
-        {"rounds": [["search", "launch"], ["cli", "resolver"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 3}, "description": "Guess the imported module before reading the CLI."},
-        {"rounds": [["search"], ["cli"], ["resolver", "launch"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "config", "raw": 5, "workers": 5}, "description": "Treat an explicit zero override as absent."},
-        {"rounds": [["search", "launch"], ["cli"], ["resolver"], ["quota"], ["config"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 2}, "description": "Round the fractional CPU allowance down."}
+        {"rounds": [["search", "launch"], ["cli", "resolver"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Guess the imported module before reading the CLI."},
+        {"rounds": [["search", "launch", "config"], ["cli"], ["resolver", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Guess the config path in the same round as the launch lookup."},
+        {"rounds": [["launch"], ["config", "quota", "search"], ["cli"], ["resolver"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 6, "workers": 6}, "description": "Use the global override instead of the CLI-selected pool's override."},
+        {"rounds": [["search", "launch"], ["cli"], ["resolver"], ["quota"], ["config"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 2}, "description": "Round the fractional CPU allowance down."},
+        {"rounds": [["search"], ["cli"], ["resolver", "launch"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 6}, "description": "Use the container's four CPUs without its parent limit."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-static-link",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
-    "difficulty": "hard",
+    "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Build the simulated C target report. Read its link inputs, then inspect each candidate archive's symbol table in parallel in one assistant message, at that build snapshot. Link once after all inspections. The linker starts with the main object's unresolved symbols, scans archives left to right only once and pulls a member only if it defines a currently unresolved symbol. Each archive has one member. Supply only necessary archive paths in working order. If linking succeeds, run the resulting binary once with the target's smoke arguments as separate argv entries, excluding the executable. Return only a JSON object with archives (ordered path array), binary (artifact ID), and verified (boolean: exit zero and stdout exactly matches the expected text). No extra calls, keys or prose.",
+    "prompt": "Build the simulated C target report. Read its link inputs, then inspect every candidate archive in parallel in one assistant message at that snapshot. After all replies, link once with the shortest working list of archive paths (repeats allowed). Start with the main object's unresolved symbols. At each path, repeatedly pull any not-yet-loaded member defining an unresolved symbol until no more qualify there. Each pull adds its definitions and references; definitions stay available. Earlier archives are not revisited unless listed again. No other symbols are available. On success run the binary once with the smoke argv exactly as supplied, excluding the executable. Return only a JSON object with archives (ordered path array used), binary (artifact ID) and verified (boolean: exit zero and stdout exactly matches expected_stdout). No extra calls, keys or prose.",
     "design": {
-      "skills": "Fan out symbol reads, resolve transitive static library dependencies and preserve argument boundaries.",
-      "rationale": "The manifest order is not link order, and a similarly named symbol belongs to an unused archive.",
-      "risk": "Sorting archive names, passing shell quotes in argv or accepting exit zero without comparing stdout loses information."
+      "skills": "Fan out symbol inspections, resolve member-level cycles, and preserve argument and output boundaries.",
+      "rationale": "A new reference pulls a second member within one archive but requires a separate visit to an earlier archive. A competing provider cannot be linked.",
+      "risk": "Treating whole archives as loaded, deduplicating paths or trimming the smoke output changes the result."
     },
     "tool": {
       "scenario": "dependencies",
       "schemas": [
         {"type": "function", "function": {"name": "link_inputs", "description": "Read a target's main object, candidate archives and smoke contract.", "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "archive_symbols", "description": "Read the defined and undefined external symbols of one archive at a build snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "link_binary", "description": "Simulate a one-pass link of a main object followed by the specified archives in order.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "object": {"type": "string"}, "archives": {"type": "array", "items": {"type": "string"}}}, "required": ["snapshot", "object", "archives"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "link_binary", "description": "Simulate linking the main object followed by each archive occurrence in order. All references must resolve.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "object": {"type": "string"}, "archives": {"type": "array", "items": {"type": "string"}}}, "required": ["snapshot", "object", "archives"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "smoke_binary", "description": "Get the recorded result of a simulated invocation of a binary artifact without a shell.", "parameters": {"type": "object", "properties": {"binary": {"type": "string"}, "argv": {"type": "array", "items": {"type": "string"}}}, "required": ["binary", "argv"], "additionalProperties": false}}}
       ],
       "max_calls": 7,
@@ -228,19 +244,32 @@
           "id": "inputs", "name": "link_inputs", "arguments": {"target": "report"},
           "result": {"snapshot": "obj-87", "object": "out/main.o", "undefined": ["render_row"], "archives": ["lib/buf.a", "lib/legacy.a", "lib/view.a", "lib/format.a"], "smoke": {"argv": ["--input", "test data/q1.csv", "--label", ""], "expected_stdout": "rows=12\n"}}, "requires": []
         },
-        {"id": "buf", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/buf.a"}, "result": {"defined": ["buf_put"], "undefined": []}, "requires": ["inputs"], "parallel": "symbols"},
-        {"id": "legacy", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/legacy.a"}, "result": {"defined": ["render_rows", "fmt_v1"], "undefined": ["buf_put"]}, "requires": ["inputs"], "parallel": "symbols"},
-        {"id": "view", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/view.a"}, "result": {"defined": ["render_row"], "undefined": ["fmt_cell"]}, "requires": ["inputs"], "parallel": "symbols"},
-        {"id": "format", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/format.a"}, "result": {"defined": ["fmt_cell"], "undefined": ["buf_put"]}, "requires": ["inputs"], "parallel": "symbols"},
-        {"id": "link", "name": "link_binary", "arguments": {"snapshot": "obj-87", "object": "out/main.o", "archives": ["lib/view.a", "lib/format.a", "lib/buf.a"]}, "result": {"exit_code": 0, "binary": "bin-029"}, "requires": ["buf", "legacy", "view", "format"]},
+        {"id": "buf", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/buf.a"}, "result": {"members": [{"name": "write.o", "defined": ["buf_put"], "undefined": []}]}, "requires": ["inputs"], "parallel": "symbols"},
+        {"id": "legacy", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/legacy.a"}, "result": {"members": [{"name": "compat.o", "defined": ["render_row", "layout_row"], "undefined": ["fmt_v1"]}]}, "requires": ["inputs"], "parallel": "symbols"},
+        {
+          "id": "view", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/view.a"},
+          "result": {"members": [
+            {"name": "render.o", "defined": ["render_row"], "undefined": ["fmt_cell"]},
+            {"name": "layout.o", "defined": ["layout_row"], "undefined": ["buf_put"]}
+          ]}, "requires": ["inputs"], "parallel": "symbols"
+        },
+        {
+          "id": "format", "name": "archive_symbols", "arguments": {"snapshot": "obj-87", "path": "lib/format.a"},
+          "result": {"members": [
+            {"name": "width.o", "defined": ["cell_width"], "undefined": ["layout_row"]},
+            {"name": "cell.o", "defined": ["fmt_cell"], "undefined": ["cell_width"]}
+          ]}, "requires": ["inputs"], "parallel": "symbols"
+        },
+        {"id": "link", "name": "link_binary", "arguments": {"snapshot": "obj-87", "object": "out/main.o", "archives": ["lib/view.a", "lib/format.a", "lib/view.a", "lib/buf.a"]}, "result": {"exit_code": 0, "binary": "bin-029"}, "requires": ["buf", "legacy", "view", "format"]},
         {"id": "smoke", "name": "smoke_binary", "arguments": {"binary": "bin-029", "argv": ["--input", "test data/q1.csv", "--label", ""]}, "result": {"exit_code": 0, "stdout": "rows=12", "stderr": ""}, "requires": ["link"]}
       ],
-      "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/buf.a"], "binary": "bin-029", "verified": false},
+      "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/view.a", "lib/buf.a"], "binary": "bin-029", "verified": false},
       "reference_transcript": [["inputs"], ["buf", "legacy", "view", "format"], ["link"], ["smoke"]],
       "faulty_transcripts": [
-        {"rounds": [["inputs"], ["buf", "legacy"], ["view", "format"], ["link"], ["smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/buf.a"], "binary": "bin-029", "verified": false}, "description": "Split a required parallel symbol snapshot."},
-        {"rounds": [["inputs"], ["buf", "legacy", "view", "format"], ["link", "smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/buf.a"], "binary": "bin-029", "verified": false}, "description": "Run the smoke check before the artifact exists."},
-        {"rounds": [["inputs"], ["buf", "legacy", "view", "format"], ["link"], ["smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/buf.a"], "binary": "bin-029", "verified": true}, "description": "Miss the missing final newline because the process exited zero."}
+        {"rounds": [["inputs"], ["buf", "legacy"], ["view", "format"], ["link"], ["smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/view.a", "lib/buf.a"], "binary": "bin-029", "verified": false}, "description": "Split a required parallel symbol snapshot."},
+        {"rounds": [["inputs"], ["buf", "legacy", "view", "format"], ["link", "smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/view.a", "lib/buf.a"], "binary": "bin-029", "verified": false}, "description": "Run the smoke check before the artifact exists."},
+        {"rounds": [["inputs"], ["buf", "legacy", "view", "format"], ["link"], ["smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/buf.a"], "binary": "bin-029", "verified": false}, "description": "Drop the second visit to the view archive from the link record."},
+        {"rounds": [["inputs"], ["buf", "legacy", "view", "format"], ["link"], ["smoke"]], "finish": {"archives": ["lib/view.a", "lib/format.a", "lib/view.a", "lib/buf.a"], "binary": "bin-029", "verified": true}, "description": "Ignore the missing final newline because the process exited zero."}
       ]
     },
     "limits": {"output_bytes": 4096}
@@ -306,16 +335,16 @@
   },
   {
     "id": "tool-argv-repair",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "hard",
     "kind": "tool",
-    "prompt": "Repair the Bash wrapper regression argv-roundtrip at revision rev-31 in the simulated workspace. Run that test first, then read the implicated script. Preserve each original argument exactly, including spaces, empty strings and literal globs. Change only the faulty expansion at the reported line, using either a token replacement or a whole-line replacement (no newline). Rerun the failing test on the new revision and, only if it passes, run its containing suite there once. Wait for each result. Return only a JSON object with path, revision (updated ID), argc (integer count of forwarded arguments observed on retest), passed (suite pass count) and verified (boolean: both checks passed and nothing was skipped). No other calls, keys or prose.",
+    "prompt": "Repair the Bash wrapper regression argv-roundtrip at revision rev-31. Run that test, then read the implicated script. The first two positional arguments supply the executable and profile. After the wrapper's fixed options and separator, forward only the remaining arguments, preserving all boundaries including empty strings and literal globs. Change only the faulty expansion on the reported line to a double-quoted Bash positional slice with a single positive decimal offset (no padding or spaces). Use either a token replacement or a whole-line replacement without a newline. Rerun the test on the new revision and, only if it passes, run its suite there once. Wait for each result. Return only a JSON object with path, revision (updated ID), argc (length of the entire retest actual_argv), passed (suite pass count) and verified (boolean: both checks passed and nothing was skipped). No other calls, keys or prose.",
     "design": {
-      "skills": "Reproduce argument corruption, select a minimal Bash edit and verify both the reproducer and the suite.",
-      "rationale": "The observed argv exposes word splitting, empty-argument loss and pathname expansion in a single failing invocation.",
-      "risk": "Quoting a star expansion would concatenate arguments. A green focused test is not a complete suite result."
+      "skills": "Reconstruct child argv, select a minimal Bash slice and gate verification on the focused test and full suite.",
+      "rationale": "Unquoted forwarding both repeats the wrapper's own inputs and corrupts the boundaries of the remaining arguments.",
+      "risk": "Quoting alone retains metadata. A zero exit status can conceal a skipped check."
     },
     "tool": {
       "scenario": "repair",
@@ -328,52 +357,52 @@
       ],
       "max_calls": 5,
       "fixtures": [
-        {"id": "reproduce", "name": "run_test", "arguments": {"revision": "rev-31", "test": "argv-roundtrip"}, "result": {"exit_code": 1, "suite": "cli-wrappers", "path": "tools/run child.sh", "line": 3, "expected_argv": ["qa data/in.csv", "", "*.txt", "-n"], "actual_argv": ["qa", "data/in.csv", "a.txt", "b.txt", "-n"]}, "requires": []},
-        {"id": "script", "name": "read_file", "arguments": {"revision": "rev-31", "path": "tools/run child.sh"}, "result": {"text": "#!/usr/bin/env bash\nset -eu\nexec \"$CHILD\" $@\n"}, "requires": ["reproduce"]},
+        {"id": "reproduce", "name": "run_test", "arguments": {"revision": "rev-31", "test": "argv-roundtrip"}, "result": {"exit_code": 1, "suite": "cli-wrappers", "path": "tools/run child.sh", "line": 3, "expected_argv": ["--profile", "qa west", "--", "qa data/in.csv", "", "*.txt", "-n"], "actual_argv": ["--profile", "qa west", "--", "bin/client", "qa", "west", "qa", "data/in.csv", "a.txt", "b.txt", "-n"]}, "requires": []},
+        {"id": "script", "name": "read_file", "arguments": {"revision": "rev-31", "path": "tools/run child.sh"}, "result": {"text": "#!/usr/bin/env bash\nset -eu\nexec \"$1\" --profile \"$2\" -- $@\n"}, "requires": ["reproduce"]},
         {
-          "id": "patch", "name": "replace_token", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "old": "$@", "new": "\"$@\""},
+          "id": "patch", "name": "replace_token", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "old": "$@", "new": "\"${@:3}\""},
           "result": {"revision": "rev-38", "changed_lines": 1}, "requires": ["script"],
           "alternatives": [
-            {"name": "replace_line", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "text": "exec \"$CHILD\" \"$@\""}, "result": {"revision": "rev-38", "changed_lines": 1}}
+            {"name": "replace_line", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "text": "exec \"$1\" --profile \"$2\" -- \"${@:3}\""}, "result": {"revision": "rev-38", "changed_lines": 1}}
           ]
         },
-        {"id": "retest", "name": "run_test", "arguments": {"revision": "rev-38", "test": "argv-roundtrip"}, "result": {"exit_code": 0, "suite": "cli-wrappers", "actual_argv": ["qa data/in.csv", "", "*.txt", "-n"]}, "requires": ["patch"]},
-        {"id": "suite", "name": "run_suite", "arguments": {"revision": "rev-38", "suite": "cli-wrappers"}, "result": {"exit_code": 0, "passed": 18, "failed": 0, "skipped": 0}, "requires": ["retest"]}
+        {"id": "retest", "name": "run_test", "arguments": {"revision": "rev-38", "test": "argv-roundtrip"}, "result": {"exit_code": 0, "suite": "cli-wrappers", "actual_argv": ["--profile", "qa west", "--", "qa data/in.csv", "", "*.txt", "-n"]}, "requires": ["patch"]},
+        {"id": "suite", "name": "run_suite", "arguments": {"revision": "rev-38", "suite": "cli-wrappers"}, "result": {"exit_code": 0, "passed": 18, "failed": 0, "skipped": 1}, "requires": ["retest"]}
       ],
-      "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 4, "passed": 18, "verified": true},
+      "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": false},
       "reference_transcript": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]],
       "faulty_transcripts": [
-        {"rounds": [["reproduce"], ["script"], ["patch"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 4, "passed": 18, "verified": true}, "description": "Declare the edit verified without running any tests on it."},
-        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest", "suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 4, "passed": 18, "verified": true}, "description": "Start the suite without waiting for the focused gate."},
-        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 5, "passed": 18, "verified": true}, "description": "Use the broken pre-patch argument count."}
+        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest", "suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": false}, "description": "Start the suite without waiting for the focused gate."},
+        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 4, "passed": 18, "verified": false}, "description": "Count only the suffix, not the full child argv."},
+        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": true}, "description": "Ignore the skipped check because both commands exited zero."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-rebase-ci",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Refresh the generated jobs in .ci/affected.json at workspace snapshot ws-41. Read the file and the package graph at that snapshot. Start with changed packages and include all transitive dependents via runtime edges only. Traverse through disabled packages, but omit their jobs. Union the remaining package jobs with the file's pinned jobs, deduplicate and sort ascending. Replace only generated, using the file version as a precondition. If the write conflicts without applying, read both inputs again at the reported current snapshot, recompute from scratch and retry once. Never force a write. Validate the successful edit at its new snapshot. Independent reads may be batched; wait for both before writing. Return only a JSON object with snapshot (edited ID), jobs (new generated array), added and removed (sorted job arrays relative to the version actually replaced), conflicts (integer) and valid (boolean: validation has no errors). No extra calls, keys or prose.",
+    "prompt": "Refresh generated in .ci/affected.json at workspace snapshot ws-41. Read the file and package graph in either order or together. Take the changed packages and all transitive runtime dependents, traversing even disabled packages. Collect jobs from enabled packages in that set plus pinned jobs, then include their transitive job prerequisites from needs. Emit each job once, repeatedly choosing the alphabetically first job whose prerequisites have already been emitted. After both reads, replace only generated using the file version as a precondition. On an unapplied conflict, reread both inputs at the reported current snapshot, recompute from scratch and retry once. Never force a write. Validate the successful edit at its new snapshot. Return only a JSON object with snapshot (edited ID), jobs (new generated array), added and removed (alphabetically sorted job arrays relative to the version actually replaced), conflicts (integer) and valid (boolean: validation has no errors). No extra calls, keys or prose.",
     "design": {
-      "skills": "Traverse reverse dependency edges, conditionally update a generated CI file and rebase on a concurrent workspace edit.",
-      "rationale": "A conflict changes both the graph and pinned jobs. A disabled intermediate still propagates impact, and multiple packages share a job.",
-      "risk": "Replaying the original edit loses a concurrent pin. Diffing against the stale file misreports both additions and removals."
+      "skills": "Traverse reverse package edges, close and order a job dependency graph, then rebase on a concurrent edit.",
+      "rationale": "The conflict changes runtime impact, pins and prerequisites. Disabled intermediates propagate impact, while two packages share a job.",
+      "risk": "Sorting by dependency level misses newly ready jobs; diffing against the stale file misreports additions and removals."
     },
     "tool": {
       "scenario": "recovery",
       "schemas": [
-        {"type": "function", "function": {"name": "read_ci_file", "description": "Read the version, pinned jobs and generated jobs of a CI file at a workspace snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "read_ci_file", "description": "Read the version, pinned and generated jobs, and needs (job to direct prerequisite IDs; missing means none) at one snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "package_graph", "description": "Read changed packages and build metadata. Each package lists its direct runtime and development dependencies.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}}, "required": ["snapshot"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "update_generated", "description": "Replace just the generated job array if the file version still matches, preserving all other fields.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "version": {"type": "integer", "minimum": 1}, "jobs": {"type": "array", "items": {"type": "string"}}}, "required": ["path", "version", "jobs"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "validate_ci", "description": "Simulate CI config validation at one workspace snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}}
       ],
       "max_calls": 7,
       "fixtures": [
-        {"id": "file", "name": "read_ci_file", "arguments": {"snapshot": "ws-41", "path": ".ci/affected.json"}, "result": {"version": 8, "pinned": ["lint"], "generated": ["docs", "lint", "unit"]}, "requires": []},
+        {"id": "file", "name": "read_ci_file", "arguments": {"snapshot": "ws-41", "path": ".ci/affected.json"}, "result": {"version": 8, "pinned": ["lint"], "generated": ["docs", "lint", "unit"], "needs": {"browser": ["bundle"], "bundle": ["build"], "docs": ["index"]}}, "requires": []},
         {
           "id": "graph", "name": "package_graph", "arguments": {"snapshot": "ws-41"},
           "result": {"changed": ["codec"], "packages": [
@@ -383,8 +412,8 @@
             {"name": "manual", "job": "docs", "disabled": false, "runtime": [], "dev": ["codec"]}
           ]}, "requires": []
         },
-        {"id": "conflict", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 8, "jobs": ["browser", "lint", "unit"]}, "result": {"error": {"code": "FILE_VERSION_CONFLICT", "applied": false, "current_snapshot": "ws-46"}}, "requires": ["file", "graph"]},
-        {"id": "refresh", "name": "read_ci_file", "arguments": {"snapshot": "ws-46", "path": ".ci/affected.json"}, "result": {"version": 11, "pinned": ["lint", "licenses"], "generated": ["browser", "docs", "licenses", "lint"]}, "requires": ["conflict"]},
+        {"id": "conflict", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 8, "jobs": ["build", "bundle", "browser", "lint", "unit"]}, "result": {"error": {"code": "FILE_VERSION_CONFLICT", "applied": false, "current_snapshot": "ws-46"}}, "requires": ["file", "graph"]},
+        {"id": "refresh", "name": "read_ci_file", "arguments": {"snapshot": "ws-46", "path": ".ci/affected.json"}, "result": {"version": 11, "pinned": ["lint", "licenses"], "generated": ["build", "bundle", "browser", "lint", "sbom", "licenses"], "needs": {"browser": ["bundle"], "bundle": ["build"], "integration": ["db", "unit"], "unit": ["build"], "licenses": ["sbom"]}}, "requires": ["conflict"]},
         {
           "id": "regraph", "name": "package_graph", "arguments": {"snapshot": "ws-46"},
           "result": {"changed": ["codec"], "packages": [
@@ -396,32 +425,32 @@
             {"name": "client", "job": "integration", "disabled": false, "runtime": ["daemon"], "dev": []}
           ]}, "requires": ["conflict"]
         },
-        {"id": "retry", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 11, "jobs": ["integration", "licenses", "lint", "unit"]}, "result": {"snapshot": "ws-47", "version": 12, "applied": true}, "requires": ["refresh", "regraph"]},
+        {"id": "retry", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 11, "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"]}, "result": {"snapshot": "ws-47", "version": 12, "applied": true}, "requires": ["refresh", "regraph"]},
         {"id": "validate", "name": "validate_ci", "arguments": {"snapshot": "ws-47", "path": ".ci/affected.json"}, "result": {"errors": [], "warnings": ["job lint uses a deprecated runner label"]}, "requires": ["retry"]}
       ],
-      "finish": {"snapshot": "ws-47", "jobs": ["integration", "licenses", "lint", "unit"], "added": ["integration", "unit"], "removed": ["browser", "docs"], "conflicts": 1, "valid": true},
+      "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true},
       "reference_transcript": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]],
       "faulty_transcripts": [
-        {"rounds": [["file", "graph"], ["conflict"], ["conflict"]], "finish": {"snapshot": "ws-41", "jobs": ["browser", "lint", "unit"], "added": ["browser"], "removed": ["docs"], "conflicts": 1, "valid": false}, "description": "Retry a rejected write with the obsolete file version."},
-        {"rounds": [["graph", "file"], ["conflict"], ["refresh"], ["retry", "regraph"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["integration", "licenses", "lint", "unit"], "added": ["integration", "unit"], "removed": ["browser", "docs"], "conflicts": 1, "valid": true}, "description": "Rebase the file without waiting for the updated dependency graph."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["integration", "licenses", "lint", "unit"], "added": ["integration", "licenses"], "removed": ["docs"], "conflicts": 1, "valid": true}, "description": "Compute the change set against the first read rather than the replaced version."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["integration", "licenses", "lint", "unit"], "added": ["integration", "unit"], "removed": ["browser", "docs"], "conflicts": 1, "valid": false}, "description": "Treat a warning about a runner label as a validation error."}
+        {"rounds": [["file", "graph"], ["conflict"], ["conflict"]], "finish": {"snapshot": "ws-41", "jobs": ["build", "bundle", "browser", "lint", "unit"], "added": ["browser", "build", "bundle"], "removed": ["docs"], "conflicts": 1, "valid": false}, "description": "Retry a rejected write with the obsolete file version."},
+        {"rounds": [["graph", "file"], ["conflict"], ["refresh"], ["retry", "regraph"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true}, "description": "Rebase the file without waiting for the updated dependency graph."},
+        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["build", "db", "integration", "licenses", "sbom"], "removed": ["docs"], "conflicts": 1, "valid": true}, "description": "Compute the change set against the first read rather than the replaced version."},
+        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": false}, "description": "Treat a warning about a runner label as a validation error."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-pagination-repair",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Repair the Python pagination API in the simulated workspace. IDs are unique ascending integers (zero is valid), after is an exclusive ID or None, and limit is positive. Return at most limit rows and use the last returned ID as the next cursor only if more rows remain. Start by running test_resume on revision py-8. For each failing report, inspect it and apply exactly one offered code action that fixes the observed defect for all legal inputs without changing the API. Never edit tests. After each edit, rerun every distinct test that has failed so far on the new revision, in parallel in one assistant message if more than one. Once all focused checks pass, run their full suite there. If the suite reveals another failure, repeat the repair cycle. When green, submit the final revision with only its passing report IDs: focused reports sorted by test name, then the suite report. Wait for dependencies; no other calls. Return only a JSON object with revision, submission (strings), actions (applied action IDs in order), regressions (distinct failing test names in discovery order) and passed (final suite pass count only). No extra keys or prose.",
+    "prompt": "Repair Python snapshot pagination. Rows (ID, version, deleted) are sorted by integer ID ascending (zero valid), then by version descending with no ties per ID. Use the newest version <= snapshot `at` per ID; omit absent or deleted IDs. Return up to `limit` visible IDs in order, starting strictly above `after` (None means no lower bound). The limit is positive. The cursor is the last returned ID if more visible IDs remain, otherwise None. Run test_resume on py-8 first. Inspect each failing report and apply one offered action fixing that defect for all legal inputs. Never edit tests. After each edit rerun every distinct test that has failed so far on the new revision, together in one assistant message. Only after those checks pass, run their full suite there. Repeat on a suite failure. Once green, submit exactly the final revision's passing focused and suite report IDs, each once in any order. Wait for dependencies; no other calls. Return only a JSON object with revision, submission (strings), actions (applied IDs in order), regressions (distinct failing test names in discovery order) and passed (final suite pass count only). No extra keys or prose.",
     "design": {
-      "skills": "Infer two independent boundary bugs from observed failures, select precise code edits and rebuild verification evidence after each revision.",
-      "rationale": "The original regression passes after one edit, but a full run exposes a cursor bug. A candidate that passes the first example mishandles ID zero.",
-      "risk": "Earlier passing reports are stale after another edit. Discovery order, parallel completion order and submission order need not agree."
+      "skills": "Diagnose cursor and snapshot visibility bugs, choose general repairs from competing edits and renew verification after each change.",
+      "rationale": "A deleted key resurfaces as false lookahead. Several actions fix the example but fail on future versions, restores or exact snapshot boundaries.",
+      "risk": "Passing reports become stale after another edit. Parallel completion order does not affect the evidence set or failure discovery order."
     },
     "tool": {
       "scenario": "repair",
@@ -430,19 +459,19 @@
         {"type": "function", "function": {"name": "inspect_failure", "description": "Read the failing assertion, current implementation and available single-expression code actions for a failed report.", "parameters": {"type": "object", "properties": {"report": {"type": "string"}}, "required": ["report"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "apply_patch", "description": "Apply one code action by ID to its exact base revision and return the resulting workspace revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "action": {"type": "string"}}, "required": ["revision", "action"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "run_suite", "description": "Simulate the full named suite on one revision and return counts and a report ID.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "suite": {"type": "string"}}, "required": ["revision", "suite"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "submit_fix", "description": "Submit a simulated revision with its ordered list of current verification report IDs.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "reports": {"type": "array", "items": {"type": "string"}}}, "required": ["revision", "reports"], "additionalProperties": false}}}
+        {"type": "function", "function": {"name": "submit_fix", "description": "Submit a revision with all its passing verification report IDs, once each in any order.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "reports": {"type": "array", "items": {"type": "string"}}}, "required": ["revision", "reports"], "additionalProperties": false}}}
       ],
       "max_calls": 11,
       "fixtures": [
         {"id": "reproduce", "name": "run_test", "arguments": {"revision": "py-8", "test": "test_resume"}, "result": {"report": "T-51", "suite": "storage", "exit_code": 1, "failed": ["test_resume"]}, "requires": []},
         {
           "id": "inspect_resume", "name": "inspect_failure", "arguments": {"report": "T-51"},
-          "result": {"path": "storage/pages.py", "test": "test_resume", "call": "page([2, 5, 9, 12], after=2, limit=2)", "expected": "([5, 9], 9)", "actual": "([2, 5], 5)",
-            "source": "def page(ids, after, limit):\n    remaining = [i for i in ids if after is None or i >= after]\n    chunk = remaining[:limit]\n    cursor = chunk[-1] if len(chunk) == limit else None\n    return chunk, cursor\n",
-            "replace": "after is None or i >= after", "actions": [
-              {"id": "A-4", "expression": "not after or i > after"},
-              {"id": "A-8", "expression": "after is None or i != after"},
-              {"id": "A-2", "expression": "after is None or i > after"}
+          "result": {"path": "storage/pages.py", "test": "test_resume", "call": "page([(2,1,False), (5,2,False), (9,1,False), (12,3,False)], at=4, after=2, limit=2)", "expected": "([5, 9], 9)", "actual": "([2, 5], 5)",
+            "source": "from itertools import groupby\n\ndef page(rows, at, after, limit):\n    ids = []\n    for key, group in groupby(rows, key=lambda r: r[0]):\n        if after is not None and key < after:\n            continue\n        if any(v <= at and not gone for _, v, gone in group):\n            ids.append(key)\n            if len(ids) > limit:\n                break\n    return ids[:limit], ids[limit - 1] if len(ids) > limit else None\n",
+            "replace": "after is not None and key < after", "actions": [
+              {"id": "A-4", "expression": "after and key <= after"},
+              {"id": "A-8", "expression": "key == after"},
+              {"id": "A-2", "expression": "after is not None and key <= after"}
             ]}, "requires": ["reproduce"]
         },
         {"id": "fix_resume", "name": "apply_patch", "arguments": {"revision": "py-8", "action": "A-2"}, "result": {"revision": "py-12", "changed": ["storage/pages.py"]}, "requires": ["inspect_resume"]},
@@ -450,19 +479,30 @@
         {"id": "first_suite", "name": "run_suite", "arguments": {"revision": "py-12", "suite": "storage"}, "result": {"report": "S-31", "exit_code": 1, "passed": 42, "failed": ["test_exact_end"]}, "requires": ["check_resume"]},
         {
           "id": "inspect_end", "name": "inspect_failure", "arguments": {"report": "S-31"},
-          "result": {"path": "storage/pages.py", "test": "test_exact_end", "call": "page([1, 4, 7], after=1, limit=2)", "expected": "([4, 7], None)", "actual": "([4, 7], 7)",
-            "source": "def page(ids, after, limit):\n    remaining = [i for i in ids if after is None or i > after]\n    chunk = remaining[:limit]\n    cursor = chunk[-1] if len(chunk) == limit else None\n    return chunk, cursor\n",
-            "replace": "len(chunk) == limit", "actions": [
-              {"id": "B-3", "expression": "len(chunk) > limit"},
-              {"id": "B-7", "expression": "len(remaining) > limit"},
-              {"id": "B-5", "expression": "len(ids) > limit"}
+          "result": {"path": "storage/pages.py", "test": "test_exact_end", "call": "page([(4,1,False), (7,2,False), (9,4,True), (9,1,False)], at=5, after=1, limit=2)", "expected": "([4, 7], None)", "actual": "([4, 7], 7)",
+            "source": "from itertools import groupby\n\ndef page(rows, at, after, limit):\n    ids = []\n    for key, group in groupby(rows, key=lambda r: r[0]):\n        if after is not None and key <= after:\n            continue\n        if any(v <= at and not gone for _, v, gone in group):\n            ids.append(key)\n            if len(ids) > limit:\n                break\n    return ids[:limit], ids[limit - 1] if len(ids) > limit else None\n",
+            "replace": "any(v <= at and not gone for _, v, gone in group)", "actions": [
+              {"id": "B-3", "expression": "next((v <= at and not gone for _, v, gone in group), False)"},
+              {"id": "B-7", "expression": "next((not gone for _, v, gone in group if v <= at), False)"},
+              {"id": "B-5", "expression": "next((not gone for _, v, gone in group if v < at), False)"},
+              {"id": "B-1", "expression": "all(not gone for _, v, gone in group if v <= at)"}
             ]}, "requires": ["first_suite"]
         },
         {"id": "fix_end", "name": "apply_patch", "arguments": {"revision": "py-12", "action": "B-7"}, "result": {"revision": "py-19", "changed": ["storage/pages.py"]}, "requires": ["inspect_end"]},
         {"id": "resume", "name": "run_test", "arguments": {"revision": "py-19", "test": "test_resume"}, "result": {"report": "T-70", "suite": "storage", "exit_code": 0, "failed": []}, "requires": ["fix_end"], "parallel": "regressions"},
         {"id": "end", "name": "run_test", "arguments": {"revision": "py-19", "test": "test_exact_end"}, "result": {"report": "T-89", "suite": "storage", "exit_code": 0, "failed": []}, "requires": ["fix_end"], "parallel": "regressions"},
         {"id": "final_suite", "name": "run_suite", "arguments": {"revision": "py-19", "suite": "storage"}, "result": {"report": "S-48", "exit_code": 0, "passed": 43, "failed": []}, "requires": ["resume", "end"]},
-        {"id": "submit", "name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["T-89", "T-70", "S-48"]}, "result": {"submission": "fix-207", "state": "accepted"}, "requires": ["final_suite"]}
+        {
+          "id": "submit", "name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["T-89", "T-70", "S-48"]},
+          "result": {"submission": "fix-207", "state": "accepted"}, "requires": ["final_suite"],
+          "alternatives": [
+            {"name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["T-70", "T-89", "S-48"]}, "result": {"submission": "fix-207", "state": "accepted"}},
+            {"name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["T-70", "S-48", "T-89"]}, "result": {"submission": "fix-207", "state": "accepted"}},
+            {"name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["T-89", "S-48", "T-70"]}, "result": {"submission": "fix-207", "state": "accepted"}},
+            {"name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["S-48", "T-70", "T-89"]}, "result": {"submission": "fix-207", "state": "accepted"}},
+            {"name": "submit_fix", "arguments": {"revision": "py-19", "reports": ["S-48", "T-89", "T-70"]}, "result": {"submission": "fix-207", "state": "accepted"}}
+          ]
+        }
       ],
       "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43},
       "reference_transcript": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite"], ["submit"]],

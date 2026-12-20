@@ -2,6 +2,11 @@ import json
 import sys
 
 
+def snapshot(label, balances, receipts):
+    return {"label": label, "before": balances.copy(), "ids": receipts.copy(),
+            "touched": {}, "failed": False}
+
+
 def replay(commands):
     balances = {}
     receipts = {}
@@ -15,9 +20,21 @@ def replay(commands):
             if frames and frames[-1]["failed"]:
                 log.append("blocked")
                 continue
-            frames.append({"before": balances.copy(), "ids": receipts.copy(),
-                           "touched": {}, "failed": False})
+            frames.append(snapshot(args[0], balances, receipts))
             log.append("ok")
+        elif op == "rewind":
+            for index in reversed(range(len(frames))):
+                frame = frames[index]
+                if frame["label"] == args[0]:
+                    del frames[index + 1:]
+                    balances = frame["before"].copy()
+                    receipts = frame["ids"].copy()
+                    frame["touched"].clear()
+                    frame["failed"] = False
+                    log.append("rolled")
+                    break
+            else:
+                log.append("missing")
         elif not frames:
             log.append("outside")
         elif op == "post":

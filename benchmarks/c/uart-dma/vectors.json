@@ -5,24 +5,36 @@
       "expected": ""
     },
     {
-      "input": "READ 4\nDMA 3 ABC...\nREAD 1\nDMA 6 ABCDEF\nDMA 6 ABCDEF\nREAD 0\nREAD 2\nDMA 9 GHIDEF\nREAD 9\nREAD 1\n",
-      "expected": "- 0\nA 0\n- 0\nBC 0\nDEFGHI 0\n- 0\n"
+      "input": "COPY 3\nDMA 3 ABC...\nCOPY 2\nDMA 6 ABCDEF\nDMA 6 ABCDEF\nDONE 1\nCOPY 3\nCOPY 0\nDMA 9 GHIDEF\nCOPY 9\nDONE 6\nCOPY 1\n",
+      "expected": "- 0\nAB 0\nBCD 0\n- 0\nDEFGHI 2\n- 0\n"
     },
     {
-      "input": "DMA 255 DEFABC\nREAD 4\nDMA 0 DEFGBC\nREAD 2\nDMA 2 DEFGHI\nREAD 9\nDMA 8 JKLMNO\nREAD 6\n",
-      "expected": "ABCD 249\nEF 0\nGHI 0\nJKLMNO 0\n"
+      "input": "DMA 254 EFABCD\nCOPY 6\nDONE 6\nDMA 1 EFGHID\nCOPY 2\nDMA 3 KFGHIJ\nDONE 2\nCOPY 5\nDONE 0\nCOPY 9\n",
+      "expected": "ABCDEF 248\nGH 0\nIJK 0\nIJK 0\n"
     },
     {
-      "input": "DMA 4 ABCD..\nDMA 7 GBCDEF\nDMA 12 GHIJKL\nDMA 12 GHIJKL\nREAD 2\nREAD 0\nDMA 16 MNOPKL\nREAD 9\n",
-      "expected": "GH 6\n- 0\nKLMNOP 2\n"
+      "input": "DMA 4 ABCD..\nDMA 7 GBCDEF\nDMA 12 GHIJKL\nDMA 12 GHIJKL\nCOPY 2\nDONE 1\nCOPY 0\nDMA 16 MNOPKL\nCOPY 9\n",
+      "expected": "GH 6\n- 0\nKLMNOP 3\n"
     },
     {
-      "input": "DMA 8 GHCDEF\nREAD 0\nREAD 1\nDMA 17 456783\nDMA 19 A56789\nREAD 3\nREAD 3\n",
-      "expected": "- 2\nC 0\n567 10\n89A 0\n"
+      "input": "DMA 5 ABCDE.\nCOPY 3\nDMA 8 GHCDEF\nDONE 3\nCOPY 6\nDONE 2\nDMA 12 GHIJKL\nCOPY 0\nCOPY 6\n",
+      "expected": "ABC 0\nDEFGH 2\n- 1\nGHIJKL 0\n"
     },
     {
-      "input": "DMA 255 345012\nDMA 254 ABCDEF\nDMA 253 JKLGHI\nREAD 9\nDMA 253 JKLGHI\nREAD 1\nDMA 3 PQRMNO\nREAD 6\n",
-      "expected": "GHIJKL 759\n- 0\nMNOPQR 0\n"
+      "input": "DMA 6 AAAAAA\nCOPY 5\nDMA 13 AAAAAA\nDONE 4\nCOPY 6\nDMA 15 A89AAA\nDONE 1\nCOPY 6\nDMA 21 AAAAAA\nCOPY 6\n",
+      "expected": "AAAAA 0\nAAAAAA 7\nAAAA89 2\nAAAAAA 6\n"
+    },
+    {
+      "input": "DMA 255 DEFABC\nDMA 254 GHIJKL\nDMA 253 PQRMNO\nCOPY 4\nDMA 255 PQRSTO\nDMA 0 PQRSTU\nDONE 4\nCOPY 6\nDMA 4 VWXYTU\nCOPY 4\n",
+      "expected": "MNOP 759\nQRSTU 3\nTUVW 3\n"
+    },
+    {
+      "input": "DMA 7 612345\nCOPY 6\nDMA 10 678945\nCOPY 3\nDMA 12 6789AB\nDONE 3\nDMA 13 C789AB\nCOPY 6\nDONE 4\nDMA 15 CDE9AB\nDMA 17 CDEFGB\nCOPY 6\n",
+      "expected": "123456 1\n456 3\n789ABC 2\nBCDEFG 0\n"
+    },
+    {
+      "input": "DMA 6 ABCDEF\nCOPY 6\nDMA 7 GBCDEF\nDONE 4\nCOPY 6\n",
+      "expected": "ABCDEF 0\nEFG 1\n"
     }
   ]
 }

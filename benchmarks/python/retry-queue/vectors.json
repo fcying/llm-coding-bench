@@ -19,6 +19,10 @@
     {
       "input": "[[\"add\",\"a\",998],[\"add\",\"b\",998],[\"add\",\"a\",998],[\"poll\",998,false],[\"poll\",999,true],[\"cancel\",\"b\"],[\"poll\",1000,true]]\n",
       "expected": "[[\"b\",1],[\"a\",1],null]\n"
+    },
+    {
+      "input": "[[\"add\",\"a\",5],[\"add\",\"b\",1],[\"poll\",5,true],[\"poll\",5,true]]\n",
+      "expected": "[[\"b\",1],[\"a\",1]]\n"
     }
   ]
 }

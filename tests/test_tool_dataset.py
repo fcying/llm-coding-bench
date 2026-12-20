@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from itertools import permutations, product
 from pathlib import Path
 
 from llm_coding_bench.runner import SYSTEM_PROMPT, execute_task
@@ -33,6 +34,21 @@ def replay(task, rounds, finish, choices=None):
 
     result = execute_task(task, {"model": "test", "api_key": "", "base_url": ""}, request=request)
     return result, expected
+
+
+def schedules(steps, done=frozenset()):
+    """Enumerate ordered batches. Dependencies must finish in an earlier batch."""
+    if len(done) == len(steps):
+        yield []
+        return
+    ready = [key for key, step in steps.items() if key not in done and done.issuperset(step["requires"])]
+    for size in range(1, len(ready) + 1):
+        for batch in permutations(ready, size):
+            groups = {steps[key]["parallel"] for key in batch if "parallel" in steps[key]}
+            if any(step.get("parallel") in groups and key not in batch for key, step in steps.items()):
+                continue
+            for rest in schedules(steps, done.union(batch)):
+                yield [list(batch), *rest]
 
 
 class ToolDatasetTests(unittest.TestCase):
@@ -79,30 +95,38 @@ class ToolDatasetTests(unittest.TestCase):
         self.assertEqual(result["tool_metrics"]["successful_calls"], len(expected) - errors)
 
     def test_all_reference_paths_and_equivalent_calls(self):
+        flexible_batching = False
         for task in TASKS:
             with self.subTest(task=task["id"]):
                 tool = task["tool"]
-                rounds = tool["reference_transcript"]
-                self.assert_valid(task, rounds)
-                if any(len(batch) > 1 for batch in rounds):
-                    self.assert_valid(task, [list(reversed(group)) for group in rounds])
-                for step in tool["fixtures"]:
-                    for alternative in step.get("alternatives", []):
-                        self.assert_valid(task, rounds, {step["id"]: alternative})
+                steps = {step["id"]: step for step in tool["fixtures"]}
+                variants = [[step, *step.get("alternatives", [])] for step in steps.values()]
+                paths = list(schedules(steps))
+                self.assertIn(tool["reference_transcript"], paths)
+                if len({len(path) for path in paths}) > 1:
+                    flexible_batching = True
+                for path in paths:
+                    for options in product(*variants):
+                        self.assert_valid(task, path, dict(zip(steps, options)))
+        self.assertTrue(flexible_batching, "No task exercises independent optional batching")
 
-    def test_independent_steps_allow_serial_or_batched_calls(self):
+    def test_invalid_calls_and_missing_dependencies(self):
         for task in TASKS:
-            steps = task["tool"]["fixtures"]
-            independent = [s["id"] for s in steps if not s["requires"] and "parallel" not in s]
-            if len(independent) < 2:
-                continue
-            rest = [[key for key in group if key not in independent]
-                    for group in task["tool"]["reference_transcript"]]
-            rest = [group for group in rest if group]
-            self.assert_valid(task, [independent, *rest])
-            self.assert_valid(task, [[key] for key in reversed(independent)] + rest)
-            return
-        self.fail("No task exercises independent optional batching")
+            tool = task["tool"]
+            rounds = tool["reference_transcript"]
+            for step in tool["fixtures"]:
+                key = step["id"]
+                with self.subTest(task=task["id"], step=key):
+                    bad_args = dict(step["arguments"])
+                    field = next(iter(bad_args))
+                    bad_args[field] = "unknown-value"
+                    for invalid in (dict(step, name="unknown_tool"), dict(step, arguments=bad_args)):
+                        result, _ = replay(task, rounds, tool["finish"], {key: invalid})
+                        self.assertEqual(result["reason"], "unexpected_tool_call")
+                    for dependency in step["requires"]:
+                        incomplete = [[k for k in batch if k != dependency] for batch in rounds]
+                        result, _ = replay(task, [batch for batch in incomplete if batch], tool["finish"])
+                        self.assertIn(result["reason"], {"unexpected_tool_call", "invalid_tool_sequence"})
 
     def test_faulty_paths_and_inconsistent_or_premature_answers(self):
         for task in TASKS:
@@ -112,7 +136,11 @@ class ToolDatasetTests(unittest.TestCase):
                 for faulty in tool["faulty_transcripts"]:
                     result, _ = replay(task, faulty["rounds"], faulty["finish"])
                     self.assertEqual(result["status"], "Failed", faulty["description"])
+                wrong = dict(tool["finish"])
+                field = next(key for key, value in wrong.items() if isinstance(value, str))
+                wrong[field] += "-wrong"
                 for rounds, finish in ((tool["reference_transcript"][:-1], tool["finish"]),
+                                       (tool["reference_transcript"], wrong),
                                        (tool["reference_transcript"], {})):
                     result, _ = replay(task, rounds, finish)
                     self.assertEqual(result["reason"], "incorrect_tool_result")

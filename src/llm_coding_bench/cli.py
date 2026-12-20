@@ -104,7 +104,7 @@ def _configuration(path=Path("config.toml")):
     if path.exists():
         values = tomllib.loads(path.read_text(encoding="utf-8"))
     defaults = {"BENCH_MODEL": "", "BENCH_BASE_URL": "http://127.0.0.1:8000/v1", "BENCH_API_KEY": "",
-                "BENCH_REASONING": ""}
+                "BENCH_REASONING": "", "BENCH_LABEL": ""}
     if values.keys() - defaults.keys() - {"BENCH_TIMEOUT"}:
         raise ValueError("config.toml contains unsupported keys")
     result = {}
@@ -255,7 +255,7 @@ def main(argv=None):
     parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL; optional for a single listed model")
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
                         help="Override BENCH_REASONING (omit both to use the server default)")
-    parser.add_argument("--label")
+    parser.add_argument("--label", help="Override BENCH_LABEL for this run (empty string disables it)")
     parser.add_argument("--rebuild", action="store_true")
     args = parser.parse_args(argv)
     if args.list_models and (args.model is not None or args.reasoning is not None or args.label is not None or args.rebuild):
@@ -303,7 +303,10 @@ def main(argv=None):
             mode = args.task
         tasks = select_tasks(manifest, all_tasks, mode, args.language, args.task)
         request_model = _check_model(base_url, key, discovery_timeout, model)
-        label = _redact(args.label, key, True)
+        label = args.label
+        if label is None:
+            label = config["BENCH_LABEL"]
+        label = _redact(label or None, key, True)
         safe_model = _redact(request_model, key, True)
         fingerprint = dataset_hash(dataset)
         started_at = datetime.now(timezone.utc).astimezone()

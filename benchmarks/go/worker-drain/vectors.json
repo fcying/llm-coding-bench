@@ -5,32 +5,40 @@
       "expected": ""
     },
     {
-      "input": "ADD a x 20\nADD b x 20\nADD c z 20\nADD d y 20\nEND c 1 OK\nEND a 1 OK\nEND b 1 OK\nEND d 1 OK\nADD a y 5\n",
-      "expected": "ADD Sa1\nADD\nADD Sc1\nADD\nDONE Sd1\nDONE Sb1\nDONE\nDONE\nDUP\n"
+      "input": "CANCEL x\nEND 999 3\nADD a x 100\nADD b x 5\nADD c z 8\nADD d y 4\nADD e x 6\nADD f x 3\nADD g x 1\nEND 1 1\nEND 2 1\nEND 3 3\nEND 3 2\nEND 4 1\nEND 5 1\nADD b y 2\n",
+      "expected": "MISS\nSTALE\nADD S1:a\nADD\nADD S2:c\nADD\nADD\nADD\nADD\nEND OKa S3:bef\nEND OKc S4:d\nEND OKb OKe OKf S5:g\nSTALE\nEND OKd\nEND OKg\nDUP\n"
     },
     {
-      "input": "CANCEL x\nEND x 1 OK\nADD a x 5\nADD b x 6\nCANCEL a\nCANCEL a\nADD c y 10\nADD d z 10\nEND a 2 OK\nEND a 1 FAIL\nEND a 1 OK\nEND c 1 OK\nCANCEL d\nTICK 6\nEND d 1 OK\nEND b 1 OK\n",
-      "expected": "MISS\nSTALE\nADD Sa1\nADD\nCANCEL\nMISS\nADD Sc1\nADD\nSTALE\nDRAIN Sb1\nSTALE\nDONE Sd1\nCANCEL\nTICK Xb\nDRAIN\nDRAIN\n"
+      "input": "ADD z x 1\nADD a x 2\nCANCEL z\nCANCEL z\nADD c y 8\nADD d z 10\nEND 2 1\nTICK 1\nEND 1 0\nTICK 1\nEND 4 1\nEND 3 1\n",
+      "expected": "ADD S1:z\nADD\nCANCEL\nMISS\nADD S2:c\nADD\nEND OKc S3:d\nTICK\nEND Dz S4:a\nTICK Xa\nEND Da\nEND OKd\n"
     },
     {
-      "input": "ADD a x 6\nADD b x 7\nEND a 1 FAIL\nEND a 1 OK\nADD c y 6\nTICK 1\nTICK 1\nEND a 1 OK\nEND a 2 FAIL\nEND b 1 FAIL\nTICK 2\nEND b 2 OK\nEND c 1 OK\n",
-      "expected": "ADD Sa1\nADD\nRETRY\nSTALE\nADD Sc1\nTICK\nTICK Sa2\nSTALE\nFAILED Sb1\nRETRY\nTICK Sb2\nDONE\nDONE\n"
+      "input": "ADD a x 20\nADD b x 20\nEND 1 0\nADD c y 20\nADD d x 20\nADD e x 20\nTICK 1\nTICK 1\nEND 1 1\nEND 3 0\nEND 2 1\nTICK 2\nEND 4 1\nCANCEL e\nADD f x 20\nTICK 2\nEND 5 0\nCANCEL f\n",
+      "expected": "ADD S1:a\nADD\nEND Ra\nADD S2:c\nADD\nADD\nTICK\nTICK S3:abd\nSTALE\nEND Fa Rb Rd\nEND OKc\nTICK S4:bde\nEND OKb Fd Re\nCANCEL\nADD S5:f\nTICK\nEND Rf\nCANCEL\n"
     },
     {
-      "input": "TICK 100\nADD z x 2\nADD b z 1\nADD c x 2\nADD d x 4\nADD e y 8\nTICK 2\nCANCEL c\nEND b 1 OK\nTICK 1\nEND z 1 OK\nTICK 1\nEND d 1 FAIL\nEND e 1 OK\n",
-      "expected": "TICK\nADD Sz1\nADD Sb1\nADD\nADD\nADD\nTICK Xz Xb Xc\nMISS\nDRAIN Se1\nTICK\nDRAIN Sd1\nTICK Xd\nDRAIN\nDONE\n"
+      "input": "ADD x a 5\nADD z a 10\nADD b a 7\nADD c a 20\nEND 1 1\nCANCEL b\nEND 2 2\nTICK 2\nEND 3 0\nADD a a 2\nEND 4 0\nTICK 2\n",
+      "expected": "ADD S1:x\nADD\nADD\nADD\nEND OKx S2:zbc\nCANCEL\nEND OKz Db Rc\nTICK S3:c\nEND Fc\nADD S4:a\nEND Ra\nTICK Xa\n"
     },
     {
-      "input": "ADD a x 4\nADD b x 6\nADD c y 8\nEND c 1 FAIL\nEND a 1 FAIL\nTICK 5\nCANCEL b\nEND b 1 OK\nEND c 2 FAIL\nADD d z 1\nEND d 1 FAIL\nTICK 1\n",
-      "expected": "ADD Sa1\nADD\nADD Sc1\nRETRY\nRETRY\nTICK Xa Sb1 Sc2\nCANCEL\nDRAIN\nFAILED\nADD Sd1\nRETRY\nTICK Xd\n"
+      "input": "TICK 100\nADD z x 2\nADD b z 1\nADD c x 2\nADD d x 4\nADD e y 8\nTICK 2\nCANCEL c\nEND 2 1\nTICK 1\nEND 1 1\nTICK 1\nEND 4 0\nEND 3 1\n",
+      "expected": "TICK\nADD S1:z\nADD S2:b\nADD\nADD\nADD\nTICK Xz Xb Xc\nMISS\nEND Db S3:e\nTICK\nEND Dz S4:d\nTICK Xd\nEND Dd\nEND OKe\n"
     },
     {
-      "input": "ADD a x 10\nADD b x 10\nADD c y 10\nADD d z 10\nEND a 1 FAIL\nADD e w 10\nTICK 2\nEND c 1 OK\nCANCEL b\nEND a 2 OK\nEND e 1 FAIL\nADD f w 10\nCANCEL e\nCANCEL e\nADD e q 1\n",
-      "expected": "ADD Sa1\nADD\nADD Sc1\nADD\nRETRY Sd1\nADD\nTICK\nDONE Sa2\nCANCEL\nDONE Se1\nRETRY\nADD\nCANCEL Sf1\nMISS\nDUP\n"
+      "input": "ADD a x 4\nADD b x 9\nADD c y 8\nEND 2 0\nEND 1 0\nTICK 5\nCANCEL b\nEND 3 1\nEND 4 0\nADD a x 9\n",
+      "expected": "ADD S1:a\nADD\nADD S2:c\nEND Rc\nEND Ra\nTICK Xa S3:b S4:c\nCANCEL\nEND Db\nEND Fc\nDUP\n"
     },
     {
-      "input": "ADD a x 3\nTICK 1\nEND a 1 FAIL\nTICK 2\n",
-      "expected": "ADD Sa1\nTICK\nRETRY\nTICK Xa\n"
+      "input": "ADD p a 4\nADD q b 8\nADD r c 6\nADD s c 10\nADD t c 3\nADD u c 7\nCANCEL u\nEND 2 1\nTICK 3\nEND 3 1\nADD v c 7\nEND 1 1\nTICK 2\nCANCEL s\nEND 4 1\nTICK 2\nEND 5 1\n",
+      "expected": "ADD S1:p\nADD S2:q\nADD\nADD\nADD\nADD\nCANCEL\nEND OKq S3:rst\nTICK Xt\nEND OKr Rs Dt\nADD\nEND OKp\nTICK S4:sv\nCANCEL\nEND Ds Rv\nTICK S5:v\nEND OKv\n"
+    },
+    {
+      "input": "ADD a x 10\nADD b x 8\nADD c y 10\nADD d z 9\nEND 1 0\nADD e w 6\nTICK 2\nEND 2 1\nCANCEL b\nCANCEL a\nTICK 8\nEND 4 0\nEND 3 0\nCANCEL x\n",
+      "expected": "ADD S1:a\nADD\nADD S2:c\nADD\nEND Ra S3:d\nADD\nTICK\nEND OKc S4:ab\nCANCEL\nCANCEL\nTICK Xd Xe\nEND Da Db\nEND Dd\nMISS\n"
+    },
+    {
+      "input": "ADD a x 9\nADD b x 9\nEND 1 0\nCANCEL a\n",
+      "expected": "ADD S1:a\nADD\nEND Ra\nCANCEL S2:b\n"
     }
   ]
 }

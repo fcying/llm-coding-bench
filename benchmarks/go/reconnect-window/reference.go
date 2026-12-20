@@ -9,8 +9,9 @@ import (
 )
 
 type command struct {
-	id, op string
-	seq    int
+	id, op   string
+	seq      int
+	canceled bool
 }
 
 type link struct {
@@ -27,6 +28,9 @@ func num(s string) int {
 func (l *link) disconnect() {
 	kept := l.jobs[:0]
 	for _, c := range l.jobs {
+		if c.canceled {
+			continue
+		}
 		if c.op == "W" && c.seq != 0 {
 			fmt.Println("UNKNOWN", c.id)
 			continue
@@ -41,6 +45,19 @@ func (l *link) step(f []string) {
 	switch f[0] {
 	case "ADD":
 		l.jobs = append(l.jobs, command{id: f[1], op: f[2]})
+	case "CANCEL":
+		for i, c := range l.jobs {
+			if c.id != f[1] || c.canceled {
+				continue
+			}
+			fmt.Println("CANCELED", c.id)
+			if c.seq == 0 {
+				l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)
+			} else {
+				l.jobs[i].canceled = true
+			}
+			break
+		}
 	case "OPEN":
 		l.gen = num(f[1])
 		fmt.Println("HELLO", l.gen)
@@ -64,7 +81,9 @@ func (l *link) step(f []string) {
 			if f[0] == "TIMEOUT" {
 				l.disconnect()
 			} else {
-				fmt.Println("DONE", c.id)
+				if !c.canceled {
+					fmt.Println("DONE", c.id)
+				}
 				l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)
 			}
 			break

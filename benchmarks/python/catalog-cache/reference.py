@@ -21,17 +21,26 @@ def fetch(reply, validator):
 def replay(rows):
     cache = {}
     log = []
-    for now, locale, path, reply in rows:
+    dirty = set()
+    for row in rows:
+        if len(row) == 3:
+            dirty.update(key for key in cache if key[1] == row[2])
+            continue
+        now, locale, path, reply = row
         key = locale, path
         old = cache.get(key)
-        if old and now < old[0] + 4:
+        usable = old is not None and key not in dirty
+        if usable and now < old[0] + 4:
             log.append(["hit", old[2]])
             continue
         try:
-            tag, body = fetch(reply, old[1] if old else None)
+            validator = None
+            if old:
+                validator = old[1]
+            tag, body = fetch(reply, validator)
             status = "load"
         except Unavailable:
-            if old and now < old[0] + 7:
+            if usable and now < old[0] + 7:
                 log.append(["stale", old[2]])
             else:
                 log.append(["error", None])
@@ -39,6 +48,7 @@ def replay(rows):
         except NotModified:
             _, tag, body = old
             status = "validated"
+        dirty.discard(key)
         cache[key] = (now, tag, body)
         log.append([status, body])
     return log
