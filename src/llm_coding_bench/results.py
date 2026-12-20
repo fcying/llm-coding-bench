@@ -5,6 +5,7 @@ import json
 import os
 import statistics
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from .scoring import UNRESOLVED, review_metrics, summarize
@@ -32,37 +33,33 @@ def dataset_hash(directory):
     return "sha256:" + digest.hexdigest()
 
 
-def write_json(path, data):
-    """Atomically replace a private result file."""
+@contextmanager
+def _atomic_report(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(prefix=".result-", dir=path.parent)
+    # Atomic replacement requires the temporary file to be on the target filesystem.
+    fd, temporary = tempfile.mkstemp(prefix=".report-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=True, indent=2, allow_nan=False)
-            handle.write("\n")
+            yield handle
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        Path(temporary).unlink(missing_ok=True)
+
+
+def write_json(path, data):
+    """Atomically replace a private result file."""
+    with _atomic_report(path) as handle:
+        json.dump(data, handle, ensure_ascii=True, indent=2, allow_nan=False)
+        handle.write("\n")
 
 
 def write_text(path, text):
     """Atomically replace a private UTF-8 report."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(prefix=".report-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    with _atomic_report(path) as handle:
+        handle.write(text)
 
 
 def score_groups(tasks):
@@ -201,12 +198,19 @@ def report(result):
         lines.append(f"Stopped: {_cell(result['stop_reason'])}")
     if result.get("label"):
         lines.append(f"Label: `{_cell(result['label'])}`")
-    docker = result.get("environment", {}).get("docker") or {}
+    environment = result.get("environment", {})
     lines.extend(["", "## Environment", "", "| Metric | Value |", "| --- | --- |"])
-    for label, key in (("Docker build hash", "build_hash"), ("Docker image ID", "image_id"),
-                       ("Base image digest", "base_digest")):
-        lines.append(f"| {label} | {_cell(docker.get(key))} |")
-    for name, version in sorted(docker.get("toolchains", {}).items()):
+    if "native" in environment:
+        runtime = environment["native"]
+        lines.append("| Execution | Native (no isolation) |")
+        lines.append(f"| Platform | {_cell(runtime['platform'])} |")
+    elif environment.get("docker") is not None:
+        runtime = environment["docker"]
+        lines.append("| Execution | Docker |")
+    else:
+        runtime = {}
+        lines.append("| Execution | N/A |")
+    for name, version in sorted(runtime.get("toolchains", {}).items()):
         lines.append(f"| {_cell(name)} | {_cell(version)} |")
     lines.extend(["", "## Scores", "", "| Group | Score |", "| --- | ---: |"])
     for group, value in result["scores"].items():

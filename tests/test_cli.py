@@ -11,6 +11,8 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from llm_coding_bench.cli import _new_result_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -69,6 +71,11 @@ class SmokeTests(unittest.TestCase):
                 self.assertIn(b"org/only", single.stderr)
                 self.assertIn(b"custom-name", single.stderr)
                 self.assertNotIn(b"test-secret", single.stderr)
+                header, progress, _ = single.stdout.partition(b"[1/1] python-review-overlay running")
+                self.assertTrue(progress)
+                self.assertIn(b"Model: 'org/only' (configured: 'custom-name')", header)
+                self.assertIn(b"Reasoning: server default", header)
+                self.assertNotIn(b"test-secret", single.stdout)
                 self.assertEqual(requests[-1], ("/v1/chat/completions", "org/only"))
                 path = next(directory.glob("org-only_python-review-overlay_*.json"))
                 result = json.loads(path.read_text(encoding="utf-8"))
@@ -82,6 +89,8 @@ class SmokeTests(unittest.TestCase):
                 del env["BENCH_MODEL"]
                 auto = subprocess.run([*run, "--label", "Q4_K_M"], env=env, cwd=temp, capture_output=True, timeout=10)
                 self.assertEqual(auto.returncode, 0, auto.stderr)
+                self.assertIn(b"Label: 'Q4_K_M'", auto.stdout)
+                self.assertNotIn(b"configured:", auto.stdout)
                 self.assertEqual(requests[-1], ("/v1/chat/completions", "org/only"))
                 path = next(directory.glob("org-only_python-review-overlay_Q4_K_M_*.json"))
                 result = json.loads(path.read_text(encoding="utf-8"))
@@ -130,7 +139,8 @@ class SmokeTests(unittest.TestCase):
                         completions.clear()
                         listed = subprocess.run([*cmd, "--list-models"], cwd=temp, env=env, capture_output=True, timeout=10)
                         self.assertEqual(listed.returncode, 2)
-                        missing = subprocess.run(cmd, cwd=temp, env=dict(env, BENCH_MODEL=""), capture_output=True, timeout=10)
+                        missing = subprocess.run([*cmd, "--language", "json"], cwd=temp, env=dict(env, BENCH_MODEL=""),
+                                                 capture_output=True, timeout=10)
                         self.assertEqual(missing.returncode, 2)
                         self.assertIn(b"BENCH_MODEL", missing.stderr)
                         self.assertFalse(completions)
@@ -145,6 +155,18 @@ class SmokeTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_same_second_reports_preserve_both_original_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = (Path(temp), "model", "full", None, datetime(2026, 1, 1), None)
+            original, report = _new_result_paths(*args)
+            original.write_text("{}", encoding="utf-8")
+            report.write_text("first", encoding="utf-8")
+            second, second_report = _new_result_paths(*args)
+            self.assertNotEqual(original.stem, second.stem)
+            self.assertEqual(second.stem, second_report.stem)
+            self.assertEqual(original.read_text(encoding="utf-8"), "{}")
+            self.assertEqual(report.read_text(encoding="utf-8"), "first")
 
     def test_concurrent_runs_produce_distinct_files_without_auth_or_inference_parameters(self):
         received = []
@@ -201,9 +223,11 @@ class SmokeTests(unittest.TestCase):
                            "--model", "org/model:Q4", "--label", "Q4/test", "--rebuild"]
                 processes = [subprocess.Popen(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                              for _ in range(2)]
-                for process in processes:
-                    stdout, stderr = process.communicate(timeout=30)
-                    self.assertEqual(process.returncode, 0, (stdout, stderr))
+                # Reap both workers before asserting so a failure cannot leave the
+                # other worker holding the temporary working directory on Windows.
+                outputs = [process.communicate(timeout=30) for process in processes]
+                for process, output in zip(processes, outputs):
+                    self.assertEqual(process.returncode, 0, output)
                 paths = sorted((Path(temp) / "results").glob("*.json"))
                 reports = sorted((Path(temp) / "results").glob("*.md"))
                 self.assertEqual(len(paths), 2)
@@ -254,16 +278,16 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(len(list((Path(temp) / "results").glob("*.json"))), 2)
 
                 Path(temp, "config.toml").write_text('BENCH_REASONING = "xhigh"\n')
-                rejected = subprocess.run([sys.executable, str(ROOT / "run.py"), "--smoke"],
+                rejected = subprocess.run([sys.executable, str(ROOT / "run.py"), "--language", "json"],
                                           cwd=temp, env=env, capture_output=True, timeout=10)
                 self.assertEqual(rejected.returncode, 2)
                 self.assertIn(b"API rejected reasoning_effort=xhigh", rejected.stderr)
                 self.assertEqual(len(received), 3)
                 self.assertEqual(received[-1][0]["reasoning_effort"], "xhigh")
-                path = next(Path(temp, "results").glob("default_smoke_xhigh_*.json"))
+                path = next(Path(temp, "results").glob("default_json_xhigh_*.json"))
                 records = json.loads(path.read_text())["tasks"]
                 self.assertEqual(records[0]["requests"][0]["reasoning_effort"], "xhigh")
-                self.assertEqual([t["status"] for t in records], ["API Error"] + ["Skipped"] * 3)
+                self.assertEqual([t["status"] for t in records], ["API Error"] + ["Skipped"] * 9)
         finally:
             server.shutdown()
             server.server_close()

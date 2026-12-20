@@ -32,6 +32,37 @@ def working_directory(path):
         os.chdir(previous)
 
 
+class RebuildTests(unittest.TestCase):
+    def test_standalone_rebuild_skips_benchmark_setup(self):
+        image = {"image_name": "llm-coding-bench:latest", "toolchains": {"python": "Python 3.13"}}
+        with (
+            tempfile.TemporaryDirectory() as temp, working_directory(temp),
+            patch("llm_coding_bench.cli.check_docker"),
+            patch("llm_coding_bench.cli.ensure_image", return_value=image) as build,
+            patch("llm_coding_bench.workspace._ROOT", Path(temp).resolve() / "tmp"),
+            contextlib.redirect_stdout(io.StringIO()) as log,
+        ):
+            Path("config.toml").write_text("invalid TOML")
+            marker = Path("tmp/keep")
+            marker.parent.mkdir()
+            marker.write_text("keep")
+            self.assertEqual(main(["--rebuild"]), 0)
+            build.assert_called_once_with(rebuild=True)
+            self.assertIn(image["image_name"], log.getvalue())
+            self.assertIn("Python 3.13", log.getvalue())
+            self.assertTrue(marker.exists())
+            self.assertFalse(Path("results").exists())
+
+    def test_standalone_rebuild_reports_failure(self):
+        with (
+            patch("llm_coding_bench.cli.check_docker"),
+            patch("llm_coding_bench.cli.ensure_image", side_effect=SandboxError("build failed")),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(["--rebuild"]), 2)
+            self.assertIn("build failed", errors.getvalue())
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_listing_timeout_and_redaction(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
@@ -60,6 +91,7 @@ class DiscoveryTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("llm_coding_bench.cli.list_models", return_value=[]))
+        self.enterContext(patch("llm_coding_bench.cli.check_docker"))
 
     def test_redaction_marker_cannot_reveal_or_repeat_key(self):
         once = _redact("beforeREDACTEDafter", "REDACTED", True)
@@ -110,8 +142,10 @@ class CliTests(unittest.TestCase):
                                             ("medium", ["--reasoning", "none"], "none"), ("", [], "")):
                 with self.subTest(setting=setting, flags=flags):
                     Path("config.toml").write_text(f'BENCH_REASONING = "{setting}"\n')
-                    with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task) as execute:
+                    with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task) as execute, \
+                            contextlib.redirect_stdout(io.StringIO()) as output:
                         self.assertEqual(main(["--task", "python-review-overlay", *flags]), 0)
+                    self.assertIn(f"Reasoning: {effort or 'server default'} | Label: N/A", output.getvalue())
                     connection = execute.call_args.args[1]
                     prefix = "fixture_python-review-overlay_"
                     if effort:
@@ -199,6 +233,8 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result["scores"]["coding"]["total"], 30)
             self.assertEqual(result["scores"]["tool_calling"]["total"], 10)
             self.assertEqual(result["mode"], "full")
+            self.assertEqual(output.getvalue().count("Model: 'fixture'"), 1)
+            self.assertIn("Mode: full | Tasks: 40 | Backend: Docker | Timeout: 600s", output.getvalue())
             dataset = Path(__file__).resolve().parents[1] / "benchmarks"
             manifest, tasks = load_dataset(dataset)
             experts = sum(task["difficulty"] == "expert" for task in tasks)

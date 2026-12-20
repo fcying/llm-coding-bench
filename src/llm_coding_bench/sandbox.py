@@ -10,17 +10,23 @@ import binascii
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import queue
 import re
+import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Sequence
+
+from .workspace import workspace
+
+if os.name == "nt":
+    from . import _winjob
 
 
 @dataclass(frozen=True)
@@ -44,7 +50,7 @@ class SandboxResult:
 
 
 class SandboxError(RuntimeError):
-    """Docker infrastructure is unavailable or failed."""
+    """The execution environment is unavailable or failed."""
 
 
 class _CompileFailure(Exception):
@@ -73,7 +79,7 @@ def _control(args: list[str], *, timeout: float = 30, stdin: bytes | None = None
         return subprocess.run(["docker", *args], input=stdin, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=timeout, check=False)
     except FileNotFoundError as exc:
-        raise SandboxError("Docker CLI not found") from exc
+        raise SandboxError("Docker CLI not found. Install Docker or add it to PATH.") from exc
     except subprocess.TimeoutExpired as exc:
         raise SandboxError("Docker command timed out; check the Docker daemon") from exc
     except (OSError, subprocess.SubprocessError) as exc:
@@ -113,15 +119,22 @@ def ensure_image(rebuild: bool = False) -> dict:
         # stdin supplies the complete Dockerfile; no host build context is sent.
         print("Building Docker sandbox image...", file=sys.stderr, flush=True)
         try:
-            with tempfile.TemporaryDirectory() as directory:
-                iidfile = Path(directory) / "image-id"
+            with workspace() as directory:
+                iidfile = directory / "image-id"
+                # Keep Buildx state local without moving Docker credentials or contexts.
+                buildx = directory / "buildx"
+                buildx.mkdir(mode=0o700)
+                env = os.environ.copy()
+                env["BUILDX_CONFIG"] = str(buildx)
                 command = ["docker", "build", "--pull=false"]
+                output = subprocess.DEVNULL
                 if rebuild:
                     command.append("--no-cache")
+                    output = None  # Inherit both streams for live Docker build logs.
                 command += ["--label", f"{_BUILD_LABEL}={digest}", "--iidfile", str(iidfile),
                             "-t", _IMAGE_NAME, "-"]
-                build = subprocess.run(command, input=dockerfile, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=900, check=False)
+                build = subprocess.run(command, input=dockerfile, stdout=output, stderr=output,
+                                       env=env, timeout=900, check=False)
                 if build.returncode:
                     raise SandboxError("Docker image build failed; check Docker permissions, daemon and registry network")
                 image_id = iidfile.read_text(encoding="ascii").strip()
@@ -144,18 +157,33 @@ def ensure_image(rebuild: bool = False) -> dict:
             "image_name": _IMAGE_NAME, "toolchains": dict(_metadata[image_id])}
 
 
+def check_docker():
+    info = _control(["info", "--format", "{{.OSType}}"], timeout=10)
+    if info.returncode:
+        raise SandboxError("Docker unavailable. Start the Docker daemon and check access permissions.")
+    if info.stdout.strip() != b"linux":
+        raise SandboxError("Docker must be running Linux containers.")
+
+
 def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None = None,
-            total_timeout: float | None = None, output_limit: int = _MAX_OUTPUT) -> tuple[str, int, str, str]:
-    """Bound Docker pipes and start the execution deadline at trusted acknowledgement."""
+            total_timeout: float | None = None, output_limit: int = _MAX_OUTPUT,
+            cwd: Path | None = None, env: dict | None = None) -> tuple[str, int, str, str]:
+    """Bound process pipes. Docker starts its execution budget at the wrapper acknowledgement."""
     started_at = time.monotonic()
     total_deadline = float("inf")
     if total_timeout is not None:
         total_deadline = started_at + total_timeout
+    native_group = cwd is not None and os.name == "posix"
+    job = None
+    options = dict(cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE, bufsize=0)
     try:
-        process = subprocess.Popen(["docker", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, bufsize=0)
+        if cwd is not None and os.name == "nt":
+            process, job = _winjob.start_in_job(args, **options)
+        else:
+            process = subprocess.Popen(args, start_new_session=native_group, **options)
     except OSError as exc:
-        raise SandboxError("Docker exec failed") from exc
+        raise SandboxError(f"Could not start {args[0]}: {exc}") from exc
     stdout = bytearray()
     stderr = bytearray()
     events = queue.Queue()
@@ -215,9 +243,28 @@ def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None
             process.stdin.close()
             events.put("done")
 
+    def wait_native():
+        process.wait()
+        events.put("exited")
+
+    def stop_tree():
+        nonlocal native_group, job
+        if native_group:
+            native_group = False
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        elif job is not None:
+            handle = job
+            job = None
+            _winjob.end_job(handle)
+
     threads = [threading.Thread(target=write_input, daemon=True),
                threading.Thread(target=read_output, args=(process.stdout, stdout), daemon=True),
                threading.Thread(target=read_output, args=(process.stderr, stderr, True), daemon=True)]
+    if cwd is not None:
+        threads.append(threading.Thread(target=wait_native, daemon=True))
     try:
         for thread in threads:
             thread.start()
@@ -251,12 +298,17 @@ def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None
                 break
             if event == "done":
                 completed += 1
+            elif event == "exited":
+                # Descendants can keep pipes open past the command's exit. Stop them
+                # immediately, then drain buffered data and preserve the parent's status.
+                stop_tree()
+                completed += 1
             elif event == "output_limit":
                 output_limited = True
             elif event == "startup_error":
                 raise SandboxError("Docker exec startup acknowledgement failed")
             elif event != "started":
-                raise SandboxError("Docker output pipe failed")
+                raise SandboxError("Process output pipe failed")
         if status == "ok":
             if ready_at[0] is None:
                 raise SandboxError("Docker exec startup acknowledgement failed")
@@ -271,14 +323,17 @@ def _stream(args: list[str], data: bytes, timeout: float, *, nonce: bytes | None
                         raise SandboxError("Docker total deadline expired before execution budget")
                     status = "timeout"
     finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        for thread in threads:
-            thread.join()
-        for stream in (process.stdin, process.stdout, process.stderr):
-            if not stream.closed:
-                stream.close()
+        try:
+            stop_tree()
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            for thread in threads:
+                thread.join(timeout=1)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if not stream.closed:
+                    stream.close()
     return status, process.returncode, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
 
 
@@ -290,7 +345,7 @@ def _exec(container: str, command: list[str], data: bytes, timeout: float, *,
                'unset token; "$@"; code=$?; if [ "$code" -eq 0 ]; then exit 0; else exit 64; fi')
     nonce = uuid.uuid4().hex.encode("ascii")
     status, code, stdout, stderr = _stream(
-        ["exec", "-i", "--user", "65534:65534", container, "sh", "-c", wrapper, "sh", *command],
+        ["docker", "exec", "-i", "--user", "65534:65534", container, "sh", "-c", wrapper, "sh", *command],
         data, timeout, nonce=nonce, total_timeout=total_timeout, output_limit=output_limit)
     if status == "ok":
         if code == 64:

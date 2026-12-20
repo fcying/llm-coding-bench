@@ -1,6 +1,7 @@
 """Exercise the skill's local turn protocol without requesting model completions."""
 
 import contextlib
+import io
 import json
 import os
 import runpy
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from llm_coding_bench.cli import load_dataset
 
@@ -21,14 +23,22 @@ class AgentSkillTests(unittest.TestCase):
     def setUpClass(cls):
         _, tasks = load_dataset(ROOT / "benchmarks")
         cls.tasks = {t["id"]: t for t in tasks}
-        cls.step = staticmethod(runpy.run_path(str(SCRIPT))["step"])
+        helper = runpy.run_path(str(SCRIPT))
+        cls.step = staticmethod(helper["step"])
+        cls.helper_main = staticmethod(helper["main"])
 
     def setUp(self):
         work = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(work))
         Path("config.toml").write_text("invalid API config", encoding="utf-8")
 
-    def start_sample(self, *ids):
+    def start_command(self, *args):
+        with patch("llm_coding_bench.cli.check_docker"), patch.object(sys, "argv", [str(SCRIPT), *args]), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            self.helper_main()
+        return json.loads(stdout.getvalue())
+
+    def start_sample(self, *ids, native=False):
         self.dataset = Path("benchmarks").resolve()
         self.dataset.mkdir()
         tasks = [self.tasks[key] for key in ids]
@@ -38,7 +48,7 @@ class AgentSkillTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT / path).read_bytes())
         (self.dataset / "manifest.json").write_text(json.dumps({"version": "sample", "tasks": tasks}), encoding="utf-8")
-        return self.step(dataset=self.dataset)
+        return self.step(dataset=self.dataset, native=native)
 
     def submit(self, turn, text):
         path = Path(turn["answer_file"])
@@ -49,7 +59,7 @@ class AgentSkillTests(unittest.TestCase):
 
     def test_start_has_one_public_prompt_and_no_export(self):
         command = [sys.executable, str(SCRIPT)]
-        turn = json.loads(subprocess.check_output(command, timeout=10))
+        turn = self.start_command()
         self.assertEqual(turn["progress"], "1/40")
         self.assertIn(self.tasks[turn["task"]]["prompt"], turn["prompt"])
         self.assertNotIn('"mutations"', turn["prompt"])
@@ -65,17 +75,18 @@ class AgentSkillTests(unittest.TestCase):
         for mode in ("isolated", "shared"):
             with self.subTest(mode=mode):
                 args = ["--agent", "example-agent", "--model", "org/solver", "--context-mode", mode]
-                turn = json.loads(subprocess.check_output([*command, *args], timeout=10))
+                turn = self.start_command(*args)
                 answer = Path(turn["answer_file"])
                 answer.write_text("```unclosed", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "only be set when starting"):
                     self.step(turn["session"], model="different")
                 subprocess.check_output([*command, turn["session"]], timeout=10)
-                saved = json.loads((answer.parent / "report.json").read_text(encoding="utf-8"))
+                folder = Path("results/agent") / turn["session"]
+                saved = json.loads((folder / "report.json").read_text(encoding="utf-8"))
                 self.assertEqual(saved["agent"], "example-agent")
                 self.assertEqual(saved["model"]["id"], "org/solver")
                 self.assertEqual(saved["context_mode"], mode)
-                text = (answer.parent / "report.md").read_text(encoding="utf-8")
+                text = (folder / "report.md").read_text(encoding="utf-8")
                 self.assertIn("Agent: `example-agent`", text)
                 self.assertIn("Model: `org/solver`", text)
                 self.assertIn(f"Context mode: `{mode}`", text)
@@ -84,7 +95,7 @@ class AgentSkillTests(unittest.TestCase):
         turn = self.start_sample("tool-build-status", "python-review-overlay", "python-batch-recovery")
         self.assertNotIn("00ea19c", turn["prompt"])
         self.assertNotIn('"fixtures":', turn["prompt"])
-        checkpoint = Path(turn["answer_file"]).parent / "report.json"
+        checkpoint = Path("results/agent") / turn["session"] / "report.json"
         saved = json.loads(checkpoint.read_text(encoding="utf-8"))
         saved["started_at"] = "2000-01-01T00:00:00+00:00"
         checkpoint.write_text(json.dumps(saved), encoding="utf-8")
@@ -119,6 +130,20 @@ class AgentSkillTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "finished"):
             self.step(turn["session"], dataset=self.dataset)
 
+    def test_agent_start_cleans_scratch_but_followups_do_not(self):
+        root = Path.cwd() / "tmp"
+        root.mkdir()
+        marker = root / "leftover"
+        marker.write_text("old")
+        with patch("llm_coding_bench.workspace._ROOT", root):
+            turn = self.start_sample("tool-build-status")
+            self.assertFalse(marker.exists())
+            self.assertEqual(Path(turn["answer_file"]).parent, root)
+            marker.write_text("active")
+            response = self.submit(turn, '[{"name":"build_status","arguments":{"build":"B-0042"}}]')
+            self.assertEqual(marker.read_text(), "active")
+            self.assertEqual(Path(response["answer_file"]).parent, root)
+
     def test_wrong_call_is_final_without_leaking_a_tool_result(self):
         turn = self.start_sample("tool-build-status")
         summary = self.submit(turn, '[{"name":"build_status","arguments":{"build":"other"}}]')
@@ -151,6 +176,26 @@ class AgentSkillTests(unittest.TestCase):
             self.step(turn["session"], dataset=self.dataset)
         with self.assertRaisesRegex(ValueError, "Invalid session"):
             self.step("../outside", dataset=self.dataset)
+
+    def test_native_session_grades_without_docker_and_rejects_mode_changes(self):
+        turn = self.start_sample("python-log-level", native=True)
+        with self.assertRaisesRegex(ValueError, "only be set when starting"):
+            self.step(turn["session"], dataset=self.dataset, native=True)
+        summary = self.submit(turn, (ROOT / "benchmarks/python/log-level/reference.py").read_text(encoding="utf-8"))
+        result = json.loads(Path(summary["json"]).read_text(encoding="utf-8"))
+        self.assertEqual(result["tasks"][0]["status"], "Passed")
+        self.assertIn("python", result["environment"]["native"]["toolchains"])
+        self.assertIsNone(result["environment"]["docker"])
+
+    def test_unavailable_tools_stop_before_session(self):
+        for args, missing in ((["-n"], ["gcc", "go"]), (["--native"], ["gcc", "go"]), ([], ["Docker"])):
+            with self.subTest(args=args):
+                env = dict(os.environ, PATH="")
+                result = subprocess.run([sys.executable, str(SCRIPT), *args], check=False, env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                for name in missing:
+                    self.assertIn(name, result.stderr.decode())
+                self.assertFalse(Path("results").exists())
 
     @unittest.skipUnless(os.environ.get("LCB_DOCKER_INTEGRATION") == "1", "Requires real Docker")
     def test_coding_answers_run_through_docker(self):

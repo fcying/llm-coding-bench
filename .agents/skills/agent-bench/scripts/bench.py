@@ -12,7 +12,7 @@ _ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_ROOT / "src"))
 
 from llm_coding_bench import __version__
-from llm_coding_bench.cli import _sandbox, load_dataset
+from llm_coding_bench.cli import _sandbox, load_dataset, prepare_environment
 from llm_coding_bench.results import (
     dataset_hash,
     report,
@@ -24,6 +24,7 @@ from llm_coding_bench.results import (
 from llm_coding_bench.runner import SYSTEM_PROMPT, _json_value, execute_task
 from llm_coding_bench.sandbox import SandboxError, ensure_image
 from llm_coding_bench.scoring import UNRESOLVED
+from llm_coding_bench.workspace import project_tmp
 
 _RESULTS = Path("results/agent")
 
@@ -77,6 +78,8 @@ def _grade(task, answers, dataset, environment):
         return {"response": {"choices": [{"message": message}]}, "duration_seconds": 0, "attempts": 1}
 
     def sandbox(question, source):
+        if "native" in environment:
+            return _sandbox(question, source, dataset, native=True)
         if environment["docker"] is None:
             try:
                 environment["docker"] = ensure_image()
@@ -92,10 +95,14 @@ def _grade(task, answers, dataset, environment):
     return record
 
 
-def _start(tasks, dataset_info, agent, model, context_mode):
+def _start(tasks, dataset_info, agent, model, context_mode, native):
+    environment = prepare_environment(tasks, native)
     now = datetime.now().astimezone()
+    prefix = now.strftime("%Y%m%d_%H%M%S_")
+    if native:
+        prefix = "native_" + prefix
     _RESULTS.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder = Path(tempfile.mkdtemp(prefix=now.strftime("%Y%m%d_%H%M%S_"), dir=_RESULTS))
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=_RESULTS))
     records = []
     for task in tasks:
         pending = {k: task[k] for k in ("id", "version", "kind", "language", "category", "difficulty")}
@@ -103,7 +110,7 @@ def _start(tasks, dataset_info, agent, model, context_mode):
         records.append(pending)
     result = {"benchmark_version": __version__, "agent": agent, "model": {"id": model},
               "context_mode": context_mode, "mode": "full", "started_at": now.isoformat(), "dataset": dataset_info,
-              "environment": {"docker": None}, "status": "Incomplete", "tasks": records,
+              "environment": environment, "status": "Incomplete", "tasks": records,
               "completed": 0, "pending_answers": []}
     return folder, result
 
@@ -121,26 +128,28 @@ def _save(folder, result):
 
 
 def _answer_file(folder, result):
-    return folder / f"answer-{result['completed'] + 1}-{len(result['pending_answers']) + 1}.txt"
+    return project_tmp() / f"answer-{folder.name}-{result['completed'] + 1}-{len(result['pending_answers']) + 1}.txt"
 
 
-def step(session=None, *, dataset=_ROOT / "benchmarks", agent=None, model=None, context_mode=None):
-    if session is not None and any(value is not None for value in (agent, model, context_mode)):
-        raise ValueError("Agent metadata can only be set when starting a session")
+def step(session=None, *, dataset=_ROOT / "benchmarks", agent=None, model=None, context_mode=None, native=False):
+    if session is not None and (native or any(value is not None for value in (agent, model, context_mode))):
+        raise ValueError("Execution mode and agent metadata can only be set when starting a session")
     manifest, tasks = load_dataset(dataset)
     dataset_info = {"version": manifest["version"], "sha256": dataset_hash(dataset),
                     "task_ids": [task["id"] for task in tasks]}
     history = []
     answer_file = None
     if session is None:
-        folder, result = _start(tasks, dataset_info, agent, model, context_mode)
+        folder, result = _start(tasks, dataset_info, agent, model, context_mode, native)
     else:
-        if not re.fullmatch(r"[0-9]{8}_[0-9]{6}_[A-Za-z0-9_-]+", session):
+        if not re.fullmatch(r"(?:native_)?[0-9]{8}_[0-9]{6}_[A-Za-z0-9_-]+", session):
             raise ValueError("Invalid session ID")
         folder = _RESULTS / session
         if folder.is_symlink():
             raise ValueError("Invalid session folder")
         result = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        if session.startswith("native_") != ("native" in result["environment"]):
+            raise ValueError("Execution mode changed during the run")
         if result["dataset"] != dataset_info:
             raise ValueError("Dataset changed during the run")
         if result["status"] == "Complete" or "stop_reason" in result:
@@ -166,7 +175,7 @@ def step(session=None, *, dataset=_ROOT / "benchmarks", agent=None, model=None, 
 
     _save(folder, result)
     if answer_file is not None:
-        answer_file.unlink()
+        answer_file.unlink(missing_ok=True)
     if result["status"] == "Complete" or "stop_reason" in result:
         return {"done": True, "status": result["status"], "scores": result["scores"],
                 "agent": result["agent"], "model": result["model"], "context_mode": result.get("context_mode"),
@@ -179,15 +188,17 @@ def step(session=None, *, dataset=_ROOT / "benchmarks", agent=None, model=None, 
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("session", nargs="?")
     parser.add_argument("--agent")
+    parser.add_argument("-n", "--native", action="store_true", help="Execute answers on the host without Docker isolation")
     parser.add_argument("--model")
     parser.add_argument("--context-mode", choices=("shared", "isolated"))
     args = parser.parse_args()
     try:
-        response = step(args.session, agent=args.agent, model=args.model, context_mode=args.context_mode)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        response = step(args.session, agent=args.agent, model=args.model, context_mode=args.context_mode,
+                        native=args.native)
+    except (SandboxError, OSError, ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"Agent benchmark error: {exc}") from None
     print(json.dumps(response))
     if response.get("status") == "Incomplete":

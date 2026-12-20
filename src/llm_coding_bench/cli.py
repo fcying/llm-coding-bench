@@ -1,4 +1,4 @@
-"""Linux benchmark CLI with isolated execution and atomic results."""
+"""Benchmark CLI with Docker or explicitly requested native execution."""
 
 import argparse
 import json
@@ -13,15 +13,30 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, CONNECT_TIMEOUT, list_models
+from .native import check_native, run_native
 from .results import dataset_hash, performance_totals, report, score_details, score_groups, write_json, write_text
 from .runner import SYSTEM_PROMPT, execute_task
-from .sandbox import SandboxError, ensure_image, run_candidate
+from .sandbox import SandboxError, check_docker, ensure_image, run_candidate
 from .scoring import output_matches
+from .workspace import reset_workspace
 
 _REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
-def _sandbox(task, source, dataset, image_id):
+def prepare_environment(tasks, native):
+    reset_workspace()
+    languages = {task["language"].lower() for task in tasks if task["kind"] == "coding"}
+    environment = {"docker": None}
+    if native:
+        print("Warning: native mode runs generated code as your user without Docker isolation. "
+              "Use a disposable test machine or VM.", file=sys.stderr)
+        environment["native"] = check_native(languages)
+    elif languages:
+        check_docker()
+    return environment
+
+
+def _sandbox(task, source, dataset, image_id=None, *, native=False):
     try:
         relative = Path(task["vectors"])
         if relative.is_absolute() or not relative.parts or relative.parts[0] != "benchmarks":
@@ -33,9 +48,14 @@ def _sandbox(task, source, dataset, image_id):
         vectors = json.loads(vector_path.read_text(encoding="utf-8"))["cases"]
     except (OSError, KeyError, ValueError, TypeError):
         return {"status": "Infrastructure Error", "reason": "invalid_dataset_asset"}
-    outcome = run_candidate(source, task["language"].lower(), [case["input"] for case in vectors],
-                            image_id=image_id, memory_mib=task["limits"]["memory_mb"],
-                            case_timeout_seconds=task["limits"]["time_seconds"])
+    inputs = [case["input"] for case in vectors]
+    language = task["language"].lower()
+    timeout = task["limits"]["time_seconds"]
+    if native:
+        outcome = run_native(source, language, inputs, case_timeout_seconds=timeout)
+    else:
+        outcome = run_candidate(source, language, inputs, image_id=image_id,
+                                memory_mib=task["limits"]["memory_mb"], case_timeout_seconds=timeout)
     cases = []
     passed = 0
     for case, vector in zip(outcome.cases, vectors):
@@ -199,6 +219,24 @@ def _new_result_paths(directory, model, mode, label, started_at, reasoning):
         return output, markdown
 
 
+def _print_start(result):
+    model = result["model"]
+    identity = f"Model: {model['id']!r}"
+    if model["configured_id"] and model["configured_id"] != model["id"]:
+        identity += f" (configured: {model['configured_id']!r})"
+    policy = result["request_policy"]
+    effort = policy.get("reasoning_effort", "server default")
+    label = "N/A"
+    if result["label"]:
+        label = repr(result["label"])
+    backend = "Docker"
+    if "native" in result["environment"]:
+        backend = "Native"
+    print(f"{identity} | Reasoning: {effort} | Label: {label}")
+    print(f"Dataset: {result['dataset']['version']} | Mode: {result['mode']} | Tasks: {len(result['tasks'])} | "
+          f"Backend: {backend} | Timeout: {policy['timeout']}s", flush=True)
+
+
 def _progress(index, total, task, records):
     metrics = task.get("metrics", {})
     speed = metrics.get("client_tokens_per_second")
@@ -246,7 +284,7 @@ def _check_model(base_url, key, timeout, model):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="llm-coding-bench")
+    parser = argparse.ArgumentParser(prog="llm-coding-bench", allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--smoke", action="store_true")
     modes.add_argument("--language")
@@ -256,12 +294,26 @@ def main(argv=None):
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
                         help="Override BENCH_REASONING (omit both to use the server default)")
     parser.add_argument("--label", help="Override BENCH_LABEL for this run (empty string disables it)")
-    parser.add_argument("--rebuild", action="store_true")
+    execution = parser.add_mutually_exclusive_group()
+    execution.add_argument("--rebuild", action="store_true",
+                           help="Rebuild the Docker image with live logs and exit unless run options are supplied")
+    execution.add_argument("-n", "--native", action="store_true",
+                           help="Run generated code directly on this host without Docker isolation")
     args = parser.parse_args(argv)
-    if args.list_models and (args.model is not None or args.reasoning is not None or args.label is not None or args.rebuild):
+    run_options = (args.smoke or args.language is not None or args.task is not None or args.model is not None
+                   or args.reasoning is not None or args.label is not None)
+    if args.list_models and (run_options or args.rebuild or args.native):
         parser.error("--list-models cannot be combined with run options")
     key = os.environ.get("BENCH_API_KEY", "")
     try:
+        if args.rebuild and not run_options:
+            print("Checking Docker...", file=sys.stderr, flush=True)
+            check_docker()
+            image = ensure_image(rebuild=True)
+            print(f"Docker image ready: {image['image_name']}")
+            for language, version in image["toolchains"].items():
+                print(f"{language}: {version}")
+            return 0
         config = _configuration()
         key = config["BENCH_API_KEY"]
         if "\r" in key or "\n" in key:
@@ -302,6 +354,7 @@ def main(argv=None):
         elif args.task:
             mode = args.task
         tasks = select_tasks(manifest, all_tasks, mode, args.language, args.task)
+        environment = prepare_environment(tasks, args.native)
         request_model = _check_model(base_url, key, discovery_timeout, model)
         label = args.label
         if label is None:
@@ -323,7 +376,7 @@ def main(argv=None):
                             "base_url": _redact(base_url, key, True)},
                   "request_policy": {"stream": True, "stream_options": {"include_usage": True},
                                      "timeout": config["BENCH_TIMEOUT"], "connect_timeout": 10, "retries": 2},
-                  "system_prompt": SYSTEM_PROMPT, "environment": {"docker": None}, "tasks": []}
+                  "system_prompt": SYSTEM_PROMPT, "environment": environment, "tasks": []}
         if reasoning:
             connection["reasoning_effort"] = reasoning
             result["request_policy"]["reasoning_effort"] = reasoning
@@ -333,6 +386,8 @@ def main(argv=None):
 
         def sandbox_runner(task, source):
             nonlocal image_error
+            if args.native:
+                return _sandbox(task, source, dataset, native=True)
             image = result["environment"]["docker"]
             if image_error is not None:
                 return {"status": "Infrastructure Error", "reason": "docker_unavailable", "error": image_error}
@@ -362,6 +417,7 @@ def main(argv=None):
             write_text(markdown, report(safe))
 
         save()
+        _print_start(result)
         try:
             for task in tasks:
                 display_id = _redact(task["id"], key, True)
@@ -403,6 +459,6 @@ def main(argv=None):
     except APIError as exc:
         print(f"Error querying /models: {_redact(str(exc), key, True)}", file=sys.stderr)
         return 2
-    except (OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+    except (SandboxError, OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
         print(f"Error: {_redact(str(exc), key, True)}", file=sys.stderr)
         return 2

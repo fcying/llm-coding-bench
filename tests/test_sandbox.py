@@ -1,13 +1,16 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 from llm_coding_bench import sandbox
+from llm_coding_bench.workspace import workspace
 
 
 IMAGE = "sha256:" + "a" * 64
@@ -48,6 +51,9 @@ class ImageTests(unittest.TestCase):
             sandbox.ensure_image()
         args = run.call_args_list[1]
         self.assertEqual(args.kwargs["input"], sandbox._DOCKERFILE.read_bytes())
+        buildx = Path(args.kwargs["env"]["BUILDX_CONFIG"])
+        self.assertEqual(buildx.parent.parent, sandbox._ROOT / "tmp")
+        self.assertFalse(buildx.exists())
         self.assertIn("--pull=false", args.args[0])
         self.assertIn(f"llm-coding-bench.build-hash={self.digest}", args.args[0])
         self.assertEqual(args.args[0][-1], "-")
@@ -94,6 +100,13 @@ class ImageTests(unittest.TestCase):
     def test_forced_build_uses_validated_image_id(self):
         def run(args, **kwargs):
             if args[1] == "build":
+                self.assertIsNone(kwargs.get("stdout"))
+                self.assertIsNone(kwargs.get("stderr"))
+                env = kwargs["env"]
+                self.assertEqual(env["DOCKER_CONFIG"], "user-config")
+                buildx = Path(env["BUILDX_CONFIG"])
+                self.assertEqual(buildx.parent.parent, sandbox._ROOT / "tmp")
+                (buildx / "state").write_text("build state")
                 Path(args[args.index("--iidfile") + 1]).write_text(IMAGE)
                 return completed()
             if args[1] == "run":
@@ -101,8 +114,11 @@ class ImageTests(unittest.TestCase):
                 return completed(output=self.versions)
             self.assertEqual(args[-1], IMAGE)
             return self.inspected(label=self.digest)
-        with patch("llm_coding_bench.sandbox.subprocess.run", side_effect=run):
+        with (patch.dict("os.environ", DOCKER_CONFIG="user-config", BUILDX_CONFIG="user-buildx") as env,
+              patch("llm_coding_bench.sandbox.subprocess.run", side_effect=run) as docker):
             self.assertEqual(sandbox.ensure_image(rebuild=True)["image_id"], IMAGE)
+            self.assertEqual(env["BUILDX_CONFIG"], "user-buildx")
+            self.assertFalse(Path(docker.call_args_list[0].kwargs["env"]["BUILDX_CONFIG"]).exists())
 
 
 class StreamTests(unittest.TestCase):
@@ -160,6 +176,44 @@ class StreamTests(unittest.TestCase):
         self.assertEqual((status, code), ("ok", 0))
         self.assertEqual(stdout, hashlib.sha256(data).hexdigest())
         self.assertEqual(stderr, "candidate stderr")
+
+    def test_native_parent_exit_reaps_child_holding_stdout(self):
+        # A separate connection proves the child exited, not just that the
+        # benchmark stopped reading its inherited stdout. No PID polling.
+        child = """
+import socket, sys
+with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=20) as conn:
+    conn.recv(1)
+    sys.stdout.buffer.write(b'child output')
+    sys.stdout.buffer.flush()
+    print('ready', file=sys.stderr, flush=True)
+    conn.recv(1)
+"""
+        parent = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-I', '-c', sys.argv[1], sys.argv[2]],
+                         stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.PIPE)
+ready = child.stderr.readline().strip()
+assert ready == b'ready'
+sys.stderr.buffer.write(b'parent exit')
+"""
+        with (workspace() as folder, socket.create_server(("127.0.0.1", 0)) as listener,
+              ThreadPoolExecutor(max_workers=1) as pool):
+            listener.settimeout(5)
+            command = [sys.executable, "-I", "-c", parent, child, str(listener.getsockname()[1])]
+            run = pool.submit(sandbox._stream, command, b"", 5, cwd=folder)
+            conn, _ = listener.accept()
+            with conn:
+                # Only let the parent exit once we have accepted the connection.
+                conn.sendall(b"1")
+                result = run.result(timeout=8)
+                conn.settimeout(2)
+                try:
+                    remaining = conn.recv(1)
+                except ConnectionResetError:
+                    remaining = b""
+                self.assertEqual(remaining, b"")
+            self.assertEqual(result, ("ok", 0, "child output", "parent exit"))
 
     def test_execution_budget_starts_after_ack(self):
         script = ("import sys,time; n=sys.stdin.buffer.readline(); time.sleep(0.3); "

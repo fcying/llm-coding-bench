@@ -3,7 +3,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from llm_coding_bench.results import dataset_hash, performance_totals, report, score_details, score_groups, write_json
+from llm_coding_bench.results import (
+    _atomic_report,
+    dataset_hash,
+    performance_totals,
+    report,
+    score_details,
+    score_groups,
+    write_json,
+    write_text,
+)
 
 
 class ResultsTests(unittest.TestCase):
@@ -44,9 +53,10 @@ class ResultsTests(unittest.TestCase):
         for value in ("Go", "bugfix", "easy", "go-one", "incorrect_output", "mean_first_token_seconds", "prompt_tokens"):
             self.assertIn(value, text)
         for value in ("Run mode: `go`", "Status: **Complete**", "Language filter: `go`",
-                      "Task filter: `N/A`", "http://example/v1", "build-hash", "image-id",
-                      "base-digest", "go version"):
+                      "Task filter: `N/A`", "http://example/v1", "| Execution | Docker |", "| go | go version |"):
             self.assertIn(value, text)
+        for value in ("build-hash", "image-id", "base-digest"):
+            self.assertNotIn(value, text)
         self.assertNotIn("| Repeat |", text)
         self.assertNotIn("repeats", result["details"])
         self.assertNotIn("private model answer", text)
@@ -91,6 +101,26 @@ class ResultsTests(unittest.TestCase):
             write_json(path, {"raw": "broken\ud800text"})
             self.assertEqual(json.loads(path.read_text())["raw"], "broken\ud800text")
 
+    def test_report_stages_beside_target_and_keeps_previous_until_replace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "results" / "run.md"
+            write_text(path, "previous")
+            with _atomic_report(path) as handle:
+                handle.write("updated")
+                self.assertEqual(path.read_text(), "previous")
+                self.assertTrue(any(item != path for item in path.parent.iterdir()))
+            self.assertEqual(path.read_text(), "updated")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_failed_json_write_keeps_previous_and_removes_temporary_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "results" / "run.json"
+            write_json(path, {"completed": 1})
+            with self.assertRaises(ValueError):
+                write_json(path, {"completed": 2, "score": float("nan")})
+            self.assertEqual(json.loads(path.read_text()), {"completed": 1})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_results_are_atomic_and_incomplete(self):
         tasks = [{"kind": "coding", "status": "Passed"}, {"kind": "tool", "status": "Unsupported"}]
         scores = score_groups(tasks)
@@ -103,6 +133,6 @@ class ResultsTests(unittest.TestCase):
             write_json(path, result)
             self.assertEqual(json.loads(path.read_text()), result)
         text = report(result)
-        self.assertIn("N/A", text)
+        self.assertIn("| Execution | N/A |", text)
         self.assertIn("Status: **Incomplete**", text)
         self.assertIn("Run mode: `full`", text)
