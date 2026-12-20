@@ -218,17 +218,17 @@
     }
   },
   {
-    "id": "python-profile-wire",
+    "id": "python-stream-idle",
     "version": "1.0.0",
     "language": "Python",
-    "category": "instruction_following",
+    "category": "context_understanding",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Maintain an initially empty profile store for one input stream. Each line contains at most 200 printable ASCII characters before its LF. Commands and fields are case sensitive; do not trim. Accept exactly these forms:\nP|key|rev|value   (put)\nD|key|rev         (delete)\nG|key             (get)\nThe spaces and parenthetical labels above are explanatory only. key matches [a-z][a-z0-9]*. rev is 1 to 999 in decimal, no leading zeros. Only value may have escapes. It may be empty. Scan left to right: \\| represents a literal pipe, \\\\ one backslash and \\t a tab. Other escapes, a trailing unpaired backslash or an unescaped pipe in value are invalid. Print ERR for any malformed line, even a stale write, without changing state.\nFor P and D, a key starts at revision 0. Any higher revision replaces the current record; print OK. A delete stores its revision even for an absent key. A lower revision prints STALE. At equal revision print SAME for the identical record (same operation and, for a put, same decoded value), otherwise CONFLICT. None of these non-increasing writes changes state.\nFor G print MISS:0 if never written, MISS:rev for a deletion, or HIT:rev:value for a live key. Substitute the decimal revision. In this reply value, double backslashes and encode tabs as the two characters \\t; leave pipes and all other characters literal. Print one response per input line followed by LF.",
+    "prompt": "Extend this streaming API client with per-stream idle events. Use Python 3.11+ and only the standard library. Combine the relevant project files into one complete program; return only plain source without Markdown fences. Read zero or more LF-terminated lines from stdin. Each is an independent JSON array of up to 100 rows. Print only the compact JSON array returned by replay for each line, followed by LF. Use only the supplied ticks, no clocks or network.\n\n# settings.py (idle budgets in ticks)\nIDLE = {\"first\": 5, \"next\": 3}\n\n# wire.py\ndef unpack(frame):\n    if \"error\" in frame:\n        return \"error\", frame[\"error\"]\n    if frame.get(\"done\"):\n        return \"done\", None\n    chunk = frame.get(\"delta\", \"\")\n    if chunk:\n        return \"text\", chunk\n\n# client.py\nfrom wire import unpack\n\ndef replay(rows):\n    live = set()\n    out = []\n    for t, op, *args in rows:\n        if op == \"tick\":\n            continue\n        key = args[0]\n        if op == \"open\":\n            live.add(key)\n        elif key in live:\n            part = unpack(args[1])\n            if part:\n                kind, value = part\n                out.append([t, key, kind, value])\n                if kind != \"text\":\n                    live.remove(key)\n    return out\n\n# test_client.py\nfrom client import replay\n\nassert replay([[0, 'open', 's'], [1, 'frame', 's', {'delta': ' '}],\n               [2, 'frame', 's', {'delta': 'x', 'done': True}],\n               [3, 'frame', 's', {'delta': 'late'}]]) == [\n    [1, 's', 'text', ' '], [2, 's', 'done', None]]\nassert replay([[0, 'open', 's'], [2, 'open', 's'], [5, 'tick']]) == [\n    [5, 's', 'idle', 'first']]  # new regression test\n\nRows are [t,\"open\",key], [t,\"frame\",key,frame] or [t,\"tick\"], in input order with nondecreasing integer t in 0..1000. Keys are lowercase ASCII words. Frames may combine any subset of error and delta (ASCII strings, possibly empty), done and ping (booleans) and usage (integer). Preserve existing behavior except for expiration.\nA newly opened stream starts in phase first. Each emitted text event starts a new next phase. The deadline is the phase start tick plus its configured budget. Nothing else extends a deadline. Before each row close all streams due at or before t, emitting [deadline,key,\"idle\",phase] in increasing deadline order, breaking ties by opening order of the current streams. Reopening a closed key starts a new stream. Do not advance beyond the last row.",
     "design": {
-      "skills": "Preserve a legacy delimited wire format while enforcing per-key monotonic revisions.",
-      "rationale": "Parsing and validation must finish before comparing revisions; deletions survive as tombstones and replies use a different escaping convention.",
-      "risk": "An absent key differs from a deletion and an empty value. Mixed backslashes and separators exercise single-pass decoding and re-encoding."
+      "skills": "Integrate a frame decoder, replay loop, idle settings and regression tests into a single offline client.",
+      "rationale": "The decoder determines which frames count as progress. Expiration must fit around existing terminal events and duplicate opens without changing their semantics.",
+      "risk": "Whitespace counts but empty deltas do not. Mixed phases can expire together, and an old key reopened after closure gets a new position."
     },
     "source_file": "main.py",
     "compile": null,
@@ -236,25 +236,32 @@
       "python3",
       "{source}"
     ],
-    "reference": "benchmarks/python/profile-wire/reference.py",
-    "vectors": "benchmarks/python/profile-wire/vectors.json",
+    "reference": "benchmarks/python/stream-idle/reference.py",
+    "vectors": "benchmarks/python/stream-idle/vectors.json",
+    "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Confuse empty values with deletions.",
-        "find": "if current is None:",
-        "replace": "if not current:",
-        "case": 1
-      },
-      {
-        "description": "Forget delete revisions.",
-        "find": "store[key] = (rev, value)",
-        "replace": "store[key] = (rev, value) if value is not None else (0, None)",
+        "description": "Let a frame at the deadline rescue an expired stream.",
+        "find": "if deadline <= now",
+        "replace": "if deadline < now",
         "case": 2
       },
       {
-        "description": "Reject escaped pipes by splitting every field.",
-        "find": "line.split(\"|\", 3)",
-        "replace": "line.split(\"|\")",
+        "description": "Count an empty delta as progress.",
+        "find": "if chunk:",
+        "replace": "if \"delta\" in frame:",
+        "case": 2
+      },
+      {
+        "description": "Break deadline ties by stream key.",
+        "find": "due.sort(key=lambda item: item[0])",
+        "replace": "due.sort()",
+        "case": 3
+      },
+      {
+        "description": "Restart the first idle budget on a duplicate open.",
+        "find": "live.setdefault(key, (now + IDLE[\"first\"], \"first\"))",
+        "replace": "live[key] = (now + IDLE[\"first\"], \"first\")",
         "case": 3
       }
     ],
@@ -265,17 +272,17 @@
     }
   },
   {
-    "id": "python-dependency-cache",
+    "id": "python-catalog-cache",
     "version": "1.0.0",
     "language": "Python",
-    "category": "code_generation",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Implement a build-cost cache. Input is an array of at most 80 commands. Start with no definitions or cached costs. Names are lowercase ASCII words. Commands are well formed:\n- [\"set\",name,weight,dependencies] sets or replaces a definition. Weight is an integer 0..100 and dependencies is an ordered array of names. Repeats, undefined names and cycles are allowed.\n- [\"drop\",name] removes the definition if present.\n- [\"read\",name] queries cost.\nEvery set (even identical) and drop evicts the cached cost for that name and for all names depending on it directly or indirectly. Keep all other cached costs. No eager evaluation.\nFor each read, recursively visit the requested name depth first. Reuse cached costs without visiting dependencies. A visit to an undefined name fails with \"missing:NAME\"; a visit to a name already active on the recursion path fails with \"cycle:NAME\". Substitute the actual name. Otherwise on an uncached visit, append the defined name to this read's trace before evaluating dependencies in list order. Cache and return its weight plus every dependency cost, counting repeated edges repeatedly. Stop at the first failure. Keep all completed cache entries, including those from this read, but do not cache failures or partial costs. Undefined names and cycle back-edges do not enter the trace. Return an array of [cost_or_error,trace] pairs in read order. Costs fit in signed 32 bits.",
+    "prompt": "Diagnose and repair the catalog client below. Return only the complete corrected Python 3.11+ source as plain text without Markdown fences. Use only the standard library.\n\nAfter a rollout that also doubled the connection pool, customers reported untranslated labels and data older than the outage allowance. The stale counter rose even on a healthy origin. Sample traces from separate cold runs (a dash means no request was sent):\nrun t locale path  origin       result\nA   0 en     /help 200 v1       load Help\nA   1 fr     /help -            hit Help\nB   0 en     /shop 200 v2       load Open\nB   4 en     /shop 304          stale Open\nC   0 en     /shop 200 v2       load Open\nC   6 en     /shop timeout      stale Open\nC   7 en     /shop -            hit Open\n\nRead zero or more LF-terminated lines from stdin. Each line is an independent JSON array of up to 100 requests [t,locale,path,reply], starting with an empty cache. Ticks t are nondecreasing integers in 0..1000. Locale and path are nonempty case-sensitive ASCII strings. Process requests in order, even at equal ticks. Print only one compact JSON array of [status,body] pairs in request order per line followed by LF. No network or wall clock: reply describes what fetch would see if called. It is null for an outage or [tag,body] with a nonempty ASCII tag and possibly empty ASCII body. A tag identifies a body only within one locale and path.\n\nPolicy for each locale and path:\n- Age is ticks since the last successful load or validation. At age below 4 return [\"hit\",cached_body] without fetching or resetting age.\n- Otherwise fetch with the last stored tag, even for very old entries, or None on a cold miss. A 200 stores the returned tag and body with status \"load\". A 304 (NotModified) confirms the existing entry and returns its body with status \"validated\". Both reset age.\n- On Unavailable return [\"stale\",cached_body] only if an entry exists with age below 7, otherwise [\"error\",null]. Outages never change cache state.\n\nDeployed replay:\n\nimport json\nimport sys\n\n\nclass Unavailable(Exception):\n    pass\n\n\nclass NotModified(Exception):\n    pass\n\n\ndef fetch(reply, validator):\n    if reply is None:\n        raise Unavailable\n    if reply[0] == validator:\n        raise NotModified\n    return reply\n\n\ndef replay(rows):\n    cache = {}\n    log = []\n    for now, locale, path, reply in rows:\n        key = path\n        old = cache.get(key)\n        if old and now < old[0] + 4:\n            log.append([\"hit\", old[2]])\n            continue\n        try:\n            tag, body = fetch(reply, old[1] if old else None)\n            status = \"load\"\n        except (Unavailable, NotModified):\n            if not old or now >= old[0] + 7:\n                log.append([\"error\", None])\n                continue\n            _, tag, body = old\n            status = \"stale\"\n        cache[key] = (now, tag, body)\n        log.append([status, body])\n    return log\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n",
     "design": {
-      "skills": "Implement dependency-aware caching with lazy graph evaluation and explicit invalidation.",
-      "rationale": "Updates can change graph topology; failed queries must retain successful descendant work without memoizing the failure.",
-      "risk": "An identical assignment still invalidates. Diamond and repeated edges distinguish value multiplicity from actual recomputation."
+      "skills": "Correlate cache traces with variant identity, conditional fetch outcomes and freshness accounting.",
+      "rationale": "The wrong language on a hit and the misleading outage metrics have separate causes. Correct recovery depends on which exception confirms a cached representation.",
+      "risk": "A stale response must not buy a fresh interval. After stale serving ends the validator is still usable, and distinct tags may represent identical text."
     },
     "source_file": "main.py",
     "compile": null,
@@ -283,33 +290,33 @@
       "python3",
       "{source}"
     ],
-    "reference": "benchmarks/python/dependency-cache/reference.py",
-    "vectors": "benchmarks/python/dependency-cache/vectors.json",
+    "reference": "benchmarks/python/catalog-cache/reference.py",
+    "vectors": "benchmarks/python/catalog-cache/vectors.json",
     "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Flush unrelated completed dependencies on edits.",
-        "find": "for name in dirty:",
-        "replace": "for name in list(cache):",
+        "description": "Share the same path across locales.",
+        "find": "key = locale, path",
+        "replace": "key = path",
         "case": 2
       },
       {
-        "description": "Stop invalidation after one pass over definitions.",
-        "find": "if len(dirty) == count:",
-        "replace": "if len(dirty) >= count:",
-        "case": 2
-      },
-      {
-        "description": "Lose completed work on failure.",
-        "find": "value = str(exc)",
-        "replace": "cache.clear()\n                value = str(exc)",
+        "description": "Route a successful conditional validation through outage recovery.",
+        "find": "except Unavailable:",
+        "replace": "except (Unavailable, NotModified):",
         "case": 3
       },
       {
-        "description": "Deduplicate repeated dependency contributions.",
-        "find": "for child in children:",
-        "replace": "for child in dict.fromkeys(children):",
-        "case": 1
+        "description": "Renew freshness when serving stale content.",
+        "find": "log.append([\"stale\", old[2]])",
+        "replace": "cache[key] = (now, old[1], old[2])\n                log.append([\"stale\", old[2]])",
+        "case": 4
+      },
+      {
+        "description": "Discard the validator once a failure can no longer serve stale data.",
+        "find": "log.append([\"error\", None])",
+        "replace": "cache.pop(key, None)\n                log.append([\"error\", None])",
+        "case": 3
       }
     ],
     "limits": {
@@ -319,51 +326,50 @@
     }
   },
   {
-    "id": "python-profile-history",
+    "id": "python-batch-recovery",
     "version": "1.0.0",
     "language": "Python",
-    "category": "bugfix",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
-    "kind": "coding",
-    "prompt": "Fix the following program without changing its specified behavior. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Repair the editor for grouped settings. Input is an array of at most 60 commands. Each session starts with an empty object mapping group names to nonempty settings objects, and empty undo and redo stacks. Group and setting names are lowercase ASCII words; values are integers -100..100. Return an array with one result per command. Commands have the indicated forms:\n- [\"show\"] returns a snapshot of the current object as it was then.\n- [\"edit\",changes] applies an array of changes in sequence as one transaction. [\"put\",group,name,value] creates or replaces a setting, creating the group if needed. [\"remove\",group,name] removes an existing setting and prunes an empty group. [\"check\",group,name,value] requires the setting to exist and equal value at this point. Missing targets of remove/check or a mismatched value abort the entire edit with result \"error\". A successful edit with no net content change returns \"same\". Neither error nor same affects state or history. Otherwise push the pre-edit state onto undo, install the new state, clear redo and return \"ok\".\n- [\"undo\"] or [\"redo\"] pops the corresponding stack, pushing the current state on the opposite stack and restoring the popped state. Return \"ok\", or \"empty\" without any change if the source stack is empty.\n\nDefective program:\n\nimport copy\nimport json\nimport sys\n\n\ndef edit(state, changes):\n    draft = copy.copy(state)\n    for op, group, name, *args in changes:\n        if op == \"put\":\n            draft.setdefault(group, {})[name] = args[0]\n        elif op == \"remove\":\n            del draft[group][name]\n            if not draft[group]:\n                del draft[group]\n        elif draft[group][name] != args[0]:\n            raise ValueError\n    return draft\n\n\ndef session(commands):\n    state = {}\n    past, future = [], []\n    output = []\n    for op, *args in commands:\n        if op == \"show\":\n            output.append(state)\n            continue\n        if op == \"edit\":\n            future.clear()\n            try:\n                draft = edit(state, args[0])\n            except (KeyError, ValueError):\n                output.append(\"error\")\n                continue\n            if draft == state:\n                output.append(\"same\")\n                continue\n            past.append(state)\n            state = draft\n        else:\n            src, dst = (past, future) if op == \"undo\" else (future, past)\n            if not src:\n                output.append(\"empty\")\n                continue\n            dst.append(state)\n            state = src.pop()\n        output.append(\"ok\")\n    return output\n\n\nfor line in sys.stdin:\n    print(json.dumps(session(json.loads(line)), separators=(\",\", \":\")))\n",
+    "kind": "diagnosis",
+    "prompt": "Diagnose missing imports in this Python 3.11 worker. A job must be acknowledged only after commit; Busy requires retry of the entire job. Reports increased after the pool lifetime was shortened and queue prefetch doubled. Each trace is complete for one distinct job. Only stage and commit can raise Busy. A failed commit writes nothing, rollback discards all staged rows, and a successful commit is durable. The pool sets tx.retire at checkout based on connection age. Both pool cleanup methods return None and do not affect writes. Queue calls always succeed; ack removes a job and retry schedules redelivery.\n\nfrom contextlib import contextmanager\n\nclass Busy(Exception):\n    pass\n\n@contextmanager\ndef batch(pool):\n    tx = pool.begin()\n    try:\n        yield tx\n        tx.commit()\n    except Busy:\n        tx.rollback()\n        raise\n    finally:\n        if tx.retire:\n            return pool.discard(tx)\n        pool.release(tx)\n\ndef handle(job, pool, queue):\n    try:\n        with batch(pool) as tx:\n            for row in job.rows:\n                tx.stage(row)\n    except Busy:\n        queue.retry(job)\n    else:\n        queue.ack(job)\n\nA retire=0 stage1:ok stage2:Busy rollback release retry\nB retire=1 stage1:ok stage2:Busy rollback discard ack\nC retire=1 stage1:ok commit:Busy rollback discard ack\nD retire=1 stage1:ok commit:ok discard ack\n\nChoose one root cause, independently select every true evidence statement about the control flow, and choose one impact. Return only a JSON object with exactly three keys: root_cause (one R ID string), evidence (array of distinct E ID strings, order irrelevant), impact (one I ID string).\n\nRoot cause:\nR1: The outer try ends before context manager cleanup, so it cannot catch Busy from cleanup.\nR2: Rollback clears the active exception before the bare raise can propagate it.\nR3: A return in the retirement branch overrides exception propagation during generator cleanup.\nR4: Queue prefetch allows the success branch to run before the transaction finishes.\n\nEvidence:\nE1: A and B both execute the bare raise before taking different branches of finally.\nE2: In B the None returned by discard becomes the direct return value of the context manager's __exit__.\nE3: In B contextlib throws Busy into the suspended generator at yield and observes normal generator termination.\nE4: In C the commit failure is thrown into yield by the with body just like the stage failure in B.\nE5: In C the body exits normally and the generator reaches commit when resumed by __exit__.\nE6: Changing only discard's return value from None to True would cause B to retry.\n\nImpact:\nI1: Only a Busy during commit can lose work; a Busy in the body still forces retry.\nI2: On a retiring connection either Busy can leave the whole job rolled back but acknowledged, including any earlier staged rows. Successful commits remain durable.\nI3: Every retiring connection loses its writes, even if commit succeeded.\nI4: On a retiring connection a failed stage leaves earlier rows committed and drops only the unprocessed suffix.",
     "design": {
-      "skills": "Keep undo, redo, read snapshots and nested updates consistent after partial errors.",
-      "rationale": "A new edit can be rejected, change nothing, or fork history. Correct behavior depends on both nested ownership and when the redo stack is discarded.",
-      "risk": "Failure after an earlier nested mutation must leave prior snapshots and both stacks intact. The tests also distinguish net changes from intermediate ones."
+      "skills": "Trace exception delivery across a generator context manager, transaction cleanup and queue acknowledgement.",
+      "rationale": "A failure in the body and one during context exit enter the generator differently but can produce the same incorrect acknowledgement.",
+      "risk": "The return value of a generator is not the result of __exit__. Transaction rollback and queue redelivery are distinct operations."
     },
-    "source_file": "main.py",
-    "compile": null,
-    "run": [
-      "python3",
-      "{source}"
-    ],
-    "reference": "benchmarks/python/profile-history/reference.py",
-    "vectors": "benchmarks/python/profile-history/vectors.json",
-    "comparison": "jsonl",
-    "mutations": [
-      {
-        "description": "Isolate the outer map only.",
-        "find": "copy.deepcopy(state)",
-        "replace": "copy.copy(state)",
-        "case": 2
+    "diagnosis": {
+      "answer": {
+        "root_cause": "R3",
+        "evidence": ["E1", "E3", "E5"],
+        "impact": "I2"
       },
-      {
-        "description": "Clear redo even when an edit is a no-op.",
-        "find": "if draft == state:",
-        "replace": "future.clear()\n            if draft == state:",
-        "case": 3
-      },
-      {
-        "description": "Restore the oldest snapshot first.",
-        "find": "src.pop()",
-        "replace": "src.pop(0)",
-        "case": 1
-      }
-    ],
+      "faulty_answers": [
+        {
+          "root_cause": "R1",
+          "evidence": ["E1", "E3", "E5"],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R3",
+          "evidence": ["E1", "E5"],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R3",
+          "evidence": ["E1", "E3", "E5"],
+          "impact": "I1"
+        },
+        {
+          "root_cause": "R3",
+          "evidence": ["E1", "E2", "E3", "E5"],
+          "impact": "I2"
+        }
+      ],
+      "explanation": "Both stage failures reach rollback and re-raise. A propagates Busy after release. In B the finally return ends the generator normally instead; contextlib treats that termination after throw as suppression, regardless of discard's result. C resumes normally from yield and raises Busy inside commit, but the same return prevents it from escaping. The worker acknowledges B and C after rollback. D already committed before cleanup."
+    },
     "limits": {
-      "time_seconds": 10,
-      "memory_mb": 256,
-      "output_bytes": 65536
+      "output_bytes": 4096
     }
   },
   {

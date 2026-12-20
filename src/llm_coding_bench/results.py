@@ -168,6 +168,7 @@ def report(result):
              f"Dataset version: `{_cell(dataset.get('version'))}`",
              f"Dataset hash: `{_cell(dataset['sha256'])}`",
              f"Run mode: `{_cell(result.get('mode'))}`",
+             f"Started at: `{_cell(result.get('started_at'))}`",
              f"Status: **{_cell(result.get('status'))}**",
              f"Language filter: `{_cell(filters.get('language'))}`",
              f"Task filter: `{_cell(filters.get('task'))}`"]

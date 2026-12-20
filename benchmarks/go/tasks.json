@@ -52,17 +52,17 @@
     }
   },
   {
-    "id": "go-offset-commit",
+    "id": "go-serial-framer",
     "version": "1.0.0",
     "language": "Go",
-    "category": "code_generation",
+    "category": "context_understanding",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Write a complete Go program. Track offsets for a message consumer. Input is one trace of 0 to 200 LF-terminated ASCII commands. Tokens use single spaces. Each partition p is one lowercase letter and each offset n is a decimal integer 0..999 without leading zeros. Commands have valid syntax, but may refer to missing or obsolete deliveries.\n\nEach partition starts with next uncommitted offset 0 and no deliveries. Process in order:\n- SEND p n: record n as pending and report NEW, unless n is below next (report OLD) or already recorded, even if acknowledged (report DUP).\n- ACK p n: report OLD below next, MISSING if not recorded, DUP if already acknowledged, otherwise mark acknowledged and report OK. Immediately commit and forget the longest gap-free run of acknowledged offsets starting at next, advancing next past it. A missing or pending offset stops the run.\n- RESET p: drop all uncommitted records for this partition, including acknowledged ones. Preserve next. Report RESET. A later ACK always addresses current records.\n\nPrint one line per command: its report, one space, then the affected partition's next offset after processing in decimal, then LF. OLD, MISSING and DUP never change state.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Add binary packet support to this SerialGo capture replay utility. Combine the project excerpts below into a complete Go program, implementing NewFramer without changing the interface, existing console behavior or replay format. All files are in package main.\n\n// framing.go\ntype Framer interface {\n    Push(chunk []byte) [][]byte // returned payloads consumed before the next call\n    Reset()                    // new connection, discard any pending bytes\n}\n// NewFramer(p Profile) Framer previously supported only raw reads.\n\n// profiles.go\ntype Profile struct { Packet bool; Max int }\nvar profiles = map[string]Profile{\n    \"console\": {},\n    \"meter\":   {Packet: true, Max: 3},\n    \"probe\":   {Packet: true, Max: 8},\n}\n\n// replay.go (inside main)\nports := make(map[string]Framer)\ns := bufio.NewScanner(os.Stdin)\nfor s.Scan() {\n    fields := strings.Fields(s.Text())\n    id, data := fields[0], fields[1]\n    if ports[id] == nil { ports[id] = NewFramer(profiles[id]) }\n    if data == \"-\" { ports[id].Reset(); continue }\n    chunk, _ := hex.DecodeString(data)\n    for _, payload := range ports[id].Push(chunk) {\n        fmt.Printf(\"%s:%X\\n\", id, payload)\n    }\n}\n\n// replay_test.go (stdin, expected stdout)\ncheck(t, \"console 4100\\nconsole 0a\\nconsole -\\n\", \"console:4100\\nconsole:0A\\n\")\ncheck(t, \"console a55a0000\\n\", \"console:A55A0000\\n\")\n\nInput is 0..120 LF-terminated ASCII lines: a configured port ID, one space and either - or 1..48 bytes as contiguous case-insensitive hex pairs. Each data line is one serial read.\n\nPacket wire format (bytes): A5 5A N payload check. N is one unsigned byte, the payload length from 0 through the profile's Max inclusive. The check byte equals N XOR every payload byte. Search for the earliest A5 5A, ignoring noise. Wait for a complete candidate across reads, even if its payload contains another header. On excessive N (as soon as known) or wrong check, discard only the candidate's first byte and resume searching. On success consume the whole packet, emit its payload even if empty and keep parsing. At EOF silently discard incomplete data.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Advance independent consumer checkpoints through out-of-order acknowledgements.",
-      "rationale": "The consumer must distinguish missing, pending, acknowledged and committed offsets while preserving durable progress across a reset.",
-      "risk": "There is no delivery generation in ACK. Cases check both a reset gap and a redelivery so stale offsets cannot be silently retained."
+      "skills": "Integrate a streaming serial decoder with an existing per-port interface, profile table, replay loop and compatibility tests.",
+      "rationale": "The caller determines state lifetime and output timing, the profiles constrain lengths, and the legacy tests distinguish raw reads from packets.",
+      "risk": "Cases interleave ports, reconnect mid-packet and contrast a valid nested header in corrupt data with the same bytes inside a valid or incomplete packet."
     },
     "source_file": "main.go",
     "compile": [
@@ -75,26 +75,20 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/go/offset-commit/reference.go",
-    "vectors": "benchmarks/go/offset-commit/vectors.json",
+    "reference": "benchmarks/go/serial-framer/reference.go",
+    "vectors": "benchmarks/go/serial-framer/vectors.json",
     "mutations": [
       {
-        "description": "Commit at most one offset per ACK.",
-        "find": "for p.acks[p.next] {",
-        "replace": "if p.acks[p.next] {",
-        "case": 1
-      },
-      {
-        "description": "Roll back committed offsets along with transient records.",
-        "find": "clear(p.acks)",
-        "replace": "clear(p.acks)\n\t\tp.next = 0",
-        "case": 3
-      },
-      {
-        "description": "Forget that an acknowledged record behind a gap is still recorded.",
-        "find": "if seen {",
-        "replace": "if seen && !acked {",
+        "description": "Treat each serial read as the start of a new packet stream.",
+        "find": "d.pending = append(d.pending, chunk...)",
+        "replace": "d.pending = chunk",
         "case": 2
+      },
+      {
+        "description": "Trust a corrupt length and skip the whole candidate on checksum failure.",
+        "find": "if sum != b[n+3] {\n\t\t\td.pending = b[1:]",
+        "replace": "if sum != b[n+3] {\n\t\t\td.pending = b[n+4:]",
+        "case": 5
       }
     ],
     "limits": {
@@ -214,17 +208,17 @@
     }
   },
   {
-    "id": "go-frame-recovery",
+    "id": "go-reconnect-window",
     "version": "1.0.0",
     "language": "Go",
-    "category": "bugfix",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Repair this Go program, preserving its correct behavior. Decode an escaped serial stream across chunk boundaries. Input consists of 0..36 LF-terminated lines of 0..64 printable ASCII bytes each. Each line is a chunk; concatenate them without the LFs, preserving all spaces. Empty chunks have no effect.\n\nEach unescaped semicolon ends a frame, even an empty one. Backslash quotes the next byte: only \\; and \\\\ are legal pairs and decode to a single semicolon or backslash respectively. Other bytes are literal. A frame is bad if it has an invalid escape or would exceed eight decoded bytes. For a bad frame, discard through the next unescaped semicolon, still treating backslash and the following byte as a pair for delimiter detection. Resume normally after that terminator.\n\nAt each terminator print DATA: followed immediately by the decoded payload for a valid frame, or ERROR for a bad frame. At EOF print one ERROR if any raw bytes remain since the last terminator (or since start if none), including a dangling escape or unfinished bad frame. Otherwise print nothing extra. End each output line with LF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n)\n\ntype decoder struct {\n\tbuf         []byte\n\tquoted, bad bool\n}\n\nfunc (d *decoder) feed(chunk []byte) {\n\tfor _, b := range chunk {\n\t\tif d.bad && b != ';' {\n\t\t\tcontinue\n\t\t}\n\t\tif d.quoted {\n\t\t\td.quoted = false\n\t\t\tif b != ';' && b != '\\\\' {\n\t\t\t\td.bad = true\n\t\t\t}\n\t\t} else if b == '\\\\' {\n\t\t\td.quoted = true\n\t\t\tcontinue\n\t\t} else if b == ';' {\n\t\t\tif d.bad {\n\t\t\t\tfmt.Println(\"ERROR\")\n\t\t\t} else {\n\t\t\t\tfmt.Printf(\"DATA:%s\\n\", d.buf)\n\t\t\t}\n\t\t\td.buf = d.buf[:0]\n\t\t\td.bad = false\n\t\t\tcontinue\n\t\t}\n\t\tif len(d.buf) == 8 {\n\t\t\td.bad = true\n\t\t}\n\t\tif !d.bad {\n\t\t\td.buf = append(d.buf, b)\n\t\t}\n\t}\n}\n\nfunc main() {\n\tvar d decoder\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\td.feed(s.Bytes())\n\t\td.quoted = false\n\t}\n\tif len(d.buf) != 0 {\n\t\tfmt.Println(\"ERROR\")\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Diagnose and repair the SerialGo protocol replay program below. After a USB reconnect a queued write disappears and a read completes without a new transmission. The driver logged one receive overrun before unplug; all input events below were nevertheless delivered exactly once. Do not simulate the driver or use real timers.\n\nIncident trace (semicolons separate lines):\nIN: ADD a R; ADD b W; ADD c W; OPEN 7; READY 7; DOWN 7; OPEN 8; READY 8; ACK 7 1\nOUT: HELLO 7; TX 7 1 a R; TX 7 2 b W; UNKNOWN b; UNKNOWN c; HELLO 8; DONE a\n\nContract: one trace of 0..120 LF-terminated ASCII commands with single spaces. Start disconnected with an empty FIFO. All syntax is valid. IDs are unique single lowercase letters. Generations g and sequence numbers n are decimal 1..999 without leading zeros.\n- ADD id op: enqueue a read (R) or non-idempotent write (W), even while disconnected.\n- OPEN g occurs only while disconnected and uses a strictly increasing generation across opens. Print HELLO g and wait for READY g. Duplicate READY for a ready link does nothing.\n- After each event on a ready link, fill the two outstanding slots in FIFO order. For each new transmission print TX g n id op. Assign n starting at 1 on each OPEN, incrementing for every transmission in that generation.\n- ACK g n completes just that outstanding command, printing DONE id before any further transmissions. ACKs can arrive out of order.\n- DOWN g disconnects the link, even during handshake. TIMEOUT g n disconnects the entire link only if that transmission is still outstanding. On disconnect, print UNKNOWN id for each outstanding write in transmission order and retire it. Requeue outstanding reads in transmission order ahead of all never-sent commands, which must stay intact. Retransmissions get fresh assignments after the next handshake.\n- Ignore callbacks (READY, DOWN, ACK, TIMEOUT) for any generation other than the currently connected one, including all callbacks while disconnected. Ignore unknown or completed transmission numbers. No other output, including at EOF. Output fields use single spaces and decimal integers without leading zeros; end each line with LF.\n\nDeployed source:\n\npackage main\n\nimport (\n    \"bufio\"\n    \"fmt\"\n    \"os\"\n    \"strconv\"\n    \"strings\"\n)\n\ntype command struct { id, op string; seq int }\ntype link struct { gen, next int; ready bool; jobs []command }\n\nfunc num(s string) int { n, _ := strconv.Atoi(s); return n }\n\nfunc (l *link) disconnect() {\n    kept := l.jobs[:0]\n    for _, c := range l.jobs {\n        if c.op == \"W\" {\n            fmt.Println(\"UNKNOWN\", c.id)\n            continue\n        }\n        kept = append(kept, c)\n    }\n    *l = link{jobs: kept}\n}\n\nfunc (l *link) step(f []string) {\n    switch f[0] {\n    case \"ADD\":\n        l.jobs = append(l.jobs, command{id: f[1], op: f[2]})\n    case \"OPEN\":\n        l.gen = num(f[1])\n        fmt.Println(\"HELLO\", l.gen)\n    case \"READY\":\n        if num(f[1]) == l.gen { l.ready = true }\n    case \"DOWN\":\n        if num(f[1]) == l.gen { l.disconnect() }\n    case \"ACK\", \"TIMEOUT\":\n        seq := num(f[2])\n        for i, c := range l.jobs {\n            if c.seq != seq { continue }\n            if f[0] == \"TIMEOUT\" {\n                l.disconnect()\n            } else {\n                fmt.Println(\"DONE\", c.id)\n                l.jobs = append(l.jobs[:i], l.jobs[i+1:]...)\n            }\n            break\n        }\n    }\n    if !l.ready { return }\n    for i := 0; i < len(l.jobs) && i < 2; i++ {\n        c := &l.jobs[i]\n        if c.seq == 0 {\n            l.next++\n            c.seq = l.next\n            fmt.Println(\"TX\", l.gen, c.seq, c.id, c.op)\n        }\n    }\n}\n\nfunc main() {\n    var l link\n    s := bufio.NewScanner(os.Stdin)\n    for s.Scan() { l.step(strings.Fields(s.Text())) }\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Handle incremental decoding, bounded payloads and resynchronization after corruption.",
-      "rationale": "Escape state must survive both read boundaries and overflow recovery. Decoded length, pending bytes and frame validity interact at EOF.",
-      "risk": "Tests include quoted terminators during discard, spaces, empty chunks, odd and even backslash runs, and exact decoded limits."
+      "skills": "Diagnose reconnect data loss, separate queued operations from in-flight writes and scope protocol callbacks to a connection generation.",
+      "rationale": "A single trace exposes interacting faults in queue retention, sequence ownership and callback matching. Fixing just the missing retransmission still allows old replies to complete new work.",
+      "risk": "Cases reuse sequence numbers across generations, interrupt the handshake, time out one of two outstanding operations and refill a window after out-of-order acknowledgements."
     },
     "source_file": "main.go",
     "compile": [
@@ -237,32 +231,20 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/go/frame-recovery/reference.go",
-    "vectors": "benchmarks/go/frame-recovery/vectors.json",
+    "reference": "benchmarks/go/reconnect-window/reference.go",
+    "vectors": "benchmarks/go/reconnect-window/vectors.json",
     "mutations": [
       {
-        "description": "Discard pending escape state at each chunk boundary.",
-        "find": "d.feed(s.Bytes())",
-        "replace": "d.quoted = false\n\t\td.feed(s.Bytes())",
-        "case": 2
-      },
-      {
-        "description": "Resynchronize at a quoted semicolon inside damaged data.",
-        "find": "} else if b == '\\\\' {",
-        "replace": "} else if b == '\\\\' && !d.bad {",
-        "case": 4
-      },
-      {
-        "description": "Ignore an incomplete escape when no payload has yet arrived.",
-        "find": "len(d.buf) != 0 || d.quoted || d.bad",
-        "replace": "len(d.buf) != 0 || d.bad",
-        "case": 5
-      },
-      {
-        "description": "Count the terminator against the payload budget.",
-        "find": "len(d.buf) == 8",
-        "replace": "len(d.buf) == 7",
+        "description": "Retire unsent writes as if the device might already have applied them.",
+        "find": "if c.op == \"W\" && c.seq != 0 {",
+        "replace": "if c.op == \"W\" {",
         "case": 3
+      },
+      {
+        "description": "Match late ACK and timeout callbacks by sequence number alone.",
+        "find": "if num(f[1]) != l.gen {\n\t\t\treturn\n\t\t}",
+        "replace": "",
+        "case": 4
       }
     ],
     "limits": {
@@ -382,61 +364,45 @@
     }
   },
   {
-    "id": "go-rollout-patch",
+    "id": "go-port-shutdown",
     "version": "1.0.0",
     "language": "Go",
-    "category": "instruction_following",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
-    "kind": "coding",
-    "prompt": "Write a complete Go program. Extend an existing rollout configuration endpoint while retaining the legacy target field and exact response format. Input is one session of 0..80 LF-terminated lines, each a valid JSON value of at most 512 ASCII bytes. No duplicate object keys (after JSON decoding). Process each line atomically against the current state, initially revision 0, disabled, empty weights. Apply the following checks in order. All names are case-sensitive.\n\n1. SCHEMA: the patch must be an object with only the following optional members. Reject any shape, type or range error as SCHEMA, even when the revision is stale. Integer fields must be JSON number tokens of decimal digits only (no sign, dot or exponent). A name is a decoded JSON string of one lowercase ASCII letter.\n- rev: integer 0..999, a precondition, not an assignment.\n- enabled: boolean.\n- target: legacy name. Replace all weights with that single name at weight 100.\n- weights: mutually exclusive with target. null clears all weights. Otherwise an object whose keys are names and whose values are integers 1..100 to insert/replace, or null to delete (absent is fine). Merge into current weights; an empty object changes nothing.\n2. STALE: if rev is present and differs from the current revision, reject as STALE.\n3. POLICY: apply all requested changes together; omitted fields stay unchanged. The resulting map must have at most three entries and sum to at most 100; if enabled it must sum to exactly 100. Otherwise reject as POLICY. Do not check intermediate states.\n4. On success print status OK and increase the revision by one only if the resulting enabled flag or weights differ from the current state. No-op success preserves the revision. Every rejection preserves the complete old state.\n\nAfter each line print exactly: status, revision in decimal, ON or OFF, and weights, separated by single spaces and terminated by LF. Use the state after the decision. Print weights as comma-separated name:integer pairs in ascending key order with no spaces, or - if empty. All output integers are decimal without leading zeros.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "kind": "diagnosis",
+    "prompt": "Diagnose a SerialGo shutdown stall. Unplugging port A triggers Stop(A); a later Send(B) on a healthy port also stalls. Both ports share one Hub. A driver warning reported a full receive buffer on A shortly before unplug. No panics or races were reported.\n\nThe registry uses a sync.RWMutex; attempts is an atomic counter. Only the methods shown touch the registry during this incident. The read loops run independently of the registry, and closing a port unblocks its Read.\n\nfunc (h *Hub) Send(id string, data []byte) error {\n    h.mu.RLock()\n    defer h.mu.RUnlock()\n    s := h.open[id]\n    if s == nil { return ErrOffline }\n    defer h.record(id)\n    return s.write(data)\n}\n\nfunc (h *Hub) record(id string) {\n    h.mu.RLock()\n    defer h.mu.RUnlock()\n    h.open[id].attempts.Add(1)\n}\n\nfunc (h *Hub) Stop(id string) {\n    h.mu.Lock()\n    s := h.open[id]\n    delete(h.open, id)\n    h.mu.Unlock()\n    if s != nil {\n        s.cancel()\n        s.port.Close()\n        s.wg.Wait()\n    }\n}\n\nLog, in time order:\ng17 Send(A) entered write\ng30 Stop(A) entered\ng17 write returned device gone\ng41 Send(B) entered\nwatchdog: Stop(A) pending for 30s\n\nTwo goroutine dumps 20s apart show identical waits (innermost frame first):\nE1: g11 port.Read <- readLoop(A)\nE2: g17 sync.(*RWMutex).RLock <- Hub.record(A) <- Hub.Send(A)\nE3: g41 sync.(*RWMutex).RLock <- Hub.Send(B)\nE4: g30 sync.(*RWMutex).Lock <- Hub.Stop(A)\nE5: g52 channel receive <- UI.awaitStop(A)\n\nRoot cause candidates:\nR1: Stop is joining the reader before closing the device, so the reader cannot finish.\nR2: Send(B) holds a read lock while stalled on its own driver, preventing Stop from removing A.\nR3: A pending registry writer blocks a nested read acquisition during Send's deferred cleanup while the original read lock remains held.\nR4: Stop deleted A between the write and accounting, so record is stuck accessing a removed entry.\n\nImpact candidates (assume no external intervention):\nI1: A is already removed and canceled; only its reader and the UI remain blocked.\nI2: Stop cannot reach cancellation or port close, and new sends on this Hub cannot enter even for healthy ports.\nI3: Only accounting stalls; the write error has already returned to Send's caller and future sends can proceed.\nI4: Stop eventually acquires the lock once later readers queue behind it, so only a transient delay is expected.\n\nReturn exactly one JSON object with only root_cause (one R ID string), evidence (an array of all and only E IDs of goroutines in the minimal circular wait, not downstream victims; no duplicates, any order), and impact (one I ID string). No prose.",
     "design": {
-      "skills": "Preserve a versioned legacy API while atomically validating sparse JSON updates and policy invariants.",
-      "rationale": "Distinguishing omission from null, exact number tokens, precondition ordering and no-op revisions requires careful transaction boundaries.",
-      "risk": "Input excludes duplicate keys and malformed JSON. Cases distinguish decoded member names, integer lexemes, rollback, replacement versus merge and rejection precedence."
+      "skills": "Reconstruct a shutdown wait cycle from Go defer ordering, RWMutex writer preference and goroutine dumps.",
+      "rationale": "The write has returned but Send has not. Distinguishing locks held from locks merely requested separates the two participants from blocked callers and ordinary device I/O.",
+      "risk": "The receive warning and pending reader suggest a driver hang. The trace fixes the acquisition order and identifies a separate blocked sender on the shared Hub."
     },
-    "source_file": "main.go",
-    "compile": [
-      "go",
-      "build",
-      "-o",
-      "{artifact}",
-      "{source}"
-    ],
-    "run": [
-      "{artifact}"
-    ],
-    "reference": "benchmarks/go/rollout-patch/reference.go",
-    "vectors": "benchmarks/go/rollout-patch/vectors.json",
-    "mutations": [
-      {
-        "description": "Advance the revision on every successful patch.",
-        "find": "if next.enabled != c.enabled || !maps.Equal(next.weights, c.weights) {",
-        "replace": "if len(patch) > 0 {",
-        "case": 1
+    "diagnosis": {
+      "answer": {
+        "root_cause": "R3",
+        "evidence": ["E2", "E4"],
+        "impact": "I2"
       },
-      {
-        "description": "Apply sparse changes directly to the live map before validation.",
-        "find": "next.weights = maps.Clone(c.weights)",
-        "replace": "next.weights = c.weights",
-        "case": 2
-      },
-      {
-        "description": "Treat a weights object as a complete replacement.",
-        "find": "var changes object",
-        "replace": "clear(next.weights)\n\t\t\tvar changes object",
-        "case": 1
-      },
-      {
-        "description": "Accept a signed zero precondition.",
-        "find": "raw[0] != '-' && ",
-        "replace": "n >= 0 && ",
-        "case": 3
-      }
-    ],
+      "faulty_answers": [
+        {
+          "root_cause": "R1",
+          "evidence": ["E2", "E4"],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R3",
+          "evidence": ["E2", "E3", "E4"],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R3",
+          "evidence": ["E2", "E4"],
+          "impact": "I4"
+        }
+      ],
+      "explanation": "Defers run in reverse order, so g17 calls record before releasing Send's read lock. The pending writer g30 needs that release and prevents record from acquiring another read lock. Neither can progress. g41 is waiting for its first lock, not holding one. Stop never reaches deletion, cancellation, Close or Wait; the blocked reader and UI do not complete the cycle."
+    },
     "limits": {
-      "time_seconds": 10,
-      "memory_mb": 512,
-      "output_bytes": 65536
+      "output_bytes": 4096
     }
   },
   {

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -16,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class SmokeTests(unittest.TestCase):
     def test_concurrent_runs_produce_distinct_files_without_auth_or_inference_parameters(self):
         received = []
-        tasks = json.loads((ROOT / "benchmarks/typescript/tasks.json").read_text(encoding="utf-8"))
-        task = next(t for t in tasks if t["id"] == "typescript-review-cache")
+        tasks = json.loads((ROOT / "benchmarks/python/tasks.json").read_text(encoding="utf-8"))
+        task = next(t for t in tasks if t["id"] == "python-review-overlay")
         answer = json.dumps({"selected_ids": task["review"]["answer_ids"]})
 
         class Handler(BaseHTTPRequestHandler):
@@ -46,9 +47,11 @@ class SmokeTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as temp:
                 env = os.environ.copy()
+                if os.name == "posix":
+                    env["TZ"] = "CST-8"
                 env.update({"BENCH_MODEL": "org/model:Q4", "BENCH_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
                             "BENCH_API_KEY": "", "OPENAI_API_KEY": "wrong-secret", "OPENAI_BASE_URL": "http://wrong"})
-                command = [sys.executable, str(ROOT / "run.py"), "--task", "typescript-review-cache",
+                command = [sys.executable, str(ROOT / "run.py"), "--task", "python-review-overlay",
                            "--label", "Q4/test", "--rebuild"]
                 processes = [subprocess.Popen(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                              for _ in range(2)]
@@ -62,12 +65,18 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(len({path.stem for path in paths}), 2)
                 self.assertEqual({path.stem for path in paths}, {path.stem for path in reports})
                 for path in paths:
-                    self.assertTrue(path.name.startswith("org-model-Q4_typescript-review-cache_Q4-test_"))
+                    self.assertTrue(path.name.startswith("org-model-Q4_python-review-overlay_Q4-test_"))
                     text = path.read_text()
                     result = json.loads(text)
-                    self.assertEqual(result["mode"], "typescript-review-cache")
+                    started = datetime.fromisoformat(result["started_at"])
+                    if os.name == "posix":
+                        self.assertEqual(started.strftime("%z"), "+0800")
+                    self.assertIn(started.strftime("%Y%m%d_%H%M%S"), path.stem)
+                    report = path.with_suffix(".md").read_text(encoding="utf-8")
+                    self.assertIn(f"Started at: `{result['started_at']}`", report)
+                    self.assertEqual(result["mode"], "python-review-overlay")
                     self.assertEqual(result["status"], "Complete")
-                    self.assertEqual(result["filters"], {"language": None, "task": "typescript-review-cache"})
+                    self.assertEqual(result["filters"], {"language": None, "task": "python-review-overlay"})
                     self.assertEqual(len(result["tasks"]), 1)
                     self.assertEqual(result["tasks"][0]["status"], "Passed")
                     self.assertIsNone(result["environment"]["docker"])
@@ -85,7 +94,7 @@ class SmokeTests(unittest.TestCase):
 
                 for args in (["run"], ["--dataset", str(ROOT / "benchmarks")],
                              ["--task", "missing-task"],
-                             ["--smoke", "--task", "typescript-review-cache"]):
+                             ["--smoke", "--task", "python-review-overlay"]):
                     with self.subTest(args=args):
                         completed = subprocess.run([sys.executable, str(ROOT / "run.py"), *args],
                                                    cwd=temp, env=env, stdout=subprocess.PIPE,

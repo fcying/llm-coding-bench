@@ -6,7 +6,7 @@ import re
 import time
 
 from .api import APIError, DEFAULT_TIMEOUT, MAX_RETRIES, request_chat
-from .scoring import score_review, unique_object
+from .scoring import score_diagnosis, score_review, unique_object
 
 SYSTEM_PROMPT = "Follow the task instructions exactly. Do not assume access to external resources."
 
@@ -335,6 +335,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
             if task["kind"] == "review":
                 review = task["review"]
                 result.update(score_review(content, review["answer_ids"], [c["id"] for c in review["candidates"]]))
+            elif task["kind"] == "diagnosis":
+                result.update(score_diagnosis(content, task["diagnosis"]["answer"]))
             elif task["kind"] == "tool":
                 try:
                     final = _json_value(content)

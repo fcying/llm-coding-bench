@@ -1,6 +1,6 @@
 import unittest
 
-from llm_coding_bench.scoring import output_matches, review_metrics, score_review, summarize
+from llm_coding_bench.scoring import output_matches, review_metrics, score_diagnosis, score_review, summarize
 
 
 class ScoringTests(unittest.TestCase):
@@ -15,6 +15,17 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual((result["status"], result["tp"], result["fp"], result["fn"]), ("Failed", 1, 2, 1))
         self.assertEqual(score_review('{"selected_ids":["a","b"]}', ["a", "b"], ["a", "b"])["status"], "Passed")
         self.assertEqual(score_review('oops', ["a"], ["a"])["status"], "Failed")
+
+    def test_diagnosis_rejects_ambiguous_or_incomplete_answers(self):
+        expected = {"root_cause": "A", "impact": "I", "evidence": ["X", "Y"]}
+        for response in ('{"root_cause":"A","impact":"I","evidence":["X","Y","X"]}',
+                         '{"root_cause":"A","impact":"I","evidence":["X","X"]}',
+                         '{"root_cause":"A","impact":"I","evidence":["X",[]]}',
+                         '{"root_cause":"B","root_cause":"A","impact":"I","evidence":["X","Y"]}',
+                         '{"root_cause":"A","impact":"I","evidence":["X","Y"],"extra":true}',
+                         '{"root_cause":"A","evidence":["X","Y"]}'):
+            with self.subTest(response=response):
+                self.assertEqual(score_diagnosis(response, expected)["status"], "Failed")
 
     def test_jsonl_semantics_and_compact_format(self):
         self.assertTrue(output_matches('{"b":2,"a":1}\n', '{"a":1,"b":2}\n', 'jsonl'))

@@ -98,6 +98,27 @@ def score_review(text, expected_ids, candidate_ids):
             "fp": fp, "fn": fn}
 
 
+def score_diagnosis(text, expected):
+    """Require the cause, all supporting evidence, and the precise impact."""
+    try:
+        data = json.loads(text, object_pairs_hook=unique_object)
+    except (ValueError, TypeError, RecursionError):
+        return {"status": "Failed", "reason": "invalid_json"}
+    if not isinstance(data, dict) or data.keys() != expected.keys():
+        return {"status": "Failed", "reason": "invalid_schema"}
+    evidence = data["evidence"]
+    if (not isinstance(data["root_cause"], str) or not isinstance(data["impact"], str)
+            or not isinstance(evidence, list) or not all(isinstance(item, str) for item in evidence)):
+        return {"status": "Failed", "reason": "invalid_schema"}
+    if data["root_cause"] != expected["root_cause"]:
+        return {"status": "Failed", "reason": "incorrect_root_cause"}
+    if len(evidence) != len(expected["evidence"]) or set(evidence) != set(expected["evidence"]):
+        return {"status": "Failed", "reason": "incorrect_evidence"}
+    if data["impact"] != expected["impact"]:
+        return {"status": "Failed", "reason": "incorrect_impact"}
+    return {"status": "Passed", "reason": None}
+
+
 def summarize(results):
     """Keep unresolved tasks in the denominator instead of inflating scores."""
     total = len(results)

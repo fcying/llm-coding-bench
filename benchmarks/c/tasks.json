@@ -53,17 +53,17 @@
     }
   },
   {
-    "id": "c-delta-page",
+    "id": "c-hub-dispatch",
     "version": "1.0.0",
     "language": "C",
-    "category": "code_generation",
+    "category": "context_understanding",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Write a complete C11 program. Decode independent telemetry pages. Each of 0 to 64 LF-terminated lines holds 0 to 256 printable ASCII characters (space through ~) before LF. A page must consist solely of pairs of hex digits (either case), one pair per byte. All multi-byte fields are big-endian.\n\nThe first byte is the total sample count N (1..16), followed by the first sample as an unsigned 32-bit value. Decode further samples using these one-byte opcodes (in hex), updating the previous sample after each append:\n01: read a signed 16-bit two's-complement delta, add it to the previous sample and append the result. Any result outside 0..4294967295 invalidates the page; do not wrap.\n02: read an unsigned byte K (1..255), then append K additional copies of the previous sample.\n03: read and append an absolute unsigned 32-bit sample.\n\nRequire exactly N samples and exact exhaustion of the page. Reject unknown opcodes, bad fields, truncation, run overshoot and extra bytes. For each valid page print all samples in unsigned decimal without leading zeros separated by single spaces on one line. For any invalid line print only BAD, never a partial result.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "prompt": "Add budgeted interrupt dispatch to an Android sensor HAL's host-side register simulator. Combine the following project excerpts and the new command into one portable C11 program. Preserve the old commands, including behavior for bits not routed on this board.\n\n// hub.h\ntypedef struct { unsigned pins, pending, mask; } Hub;\nvoid drive(Hub *h, unsigned v);\nvoid ack(Hub *h, unsigned ones);\nunsigned visible(const Hub *h);\nvoid report(const Hub *h);\n\n// board.h\n#define LEVEL 0x8100u\n#define BOOT_MASK 0x0020u\nstatic const struct { unsigned bit; char name; } routes[] = {  // highest priority first\n    {0x0004u, 'T'}, {0x8000u, 'P'}, {0x0020u, 'A'},\n    {0x0100u, 'F'}, {0x0001u, 'M'}\n};\n\n// chip.c\nvoid drive(Hub *h, unsigned v) {\n    h->pending |= v & (~h->pins | LEVEL);\n    h->pins = v;\n}\nvoid ack(Hub *h, unsigned ones) {\n    h->pending = (h->pending & ~ones) | (h->pins & LEVEL);\n}\nunsigned visible(const Hub *h) { return h->pending & ~h->mask; }\n\n// console.c\nstatic Hub hub = {0, 0, BOOT_MASK};\nvoid report(const Hub *h) { printf(\"%04X %04X\\n\", h->pending, visible(h)); }\n// SAMPLE H -> drive(&hub, H)\n// BLOCK H  -> hub.mask = H\n// CLEAR H  -> ack(&hub, H)\n// READ     -> report(&hub)\n\n// tests/boot.in\nSAMPLE 8024\nREAD\nCLEAR 8004\nREAD\nSAMPLE 0000\nBLOCK 0000\nREAD\n// tests/boot.out\n8024 8004\n8020 8000\n8020 8020\n\nPOLL N: take one snapshot of visible interrupts. Dispatch up to N matching routes, once each in board priority order. Acknowledge exactly the dispatched bits together via the chip interface. Print their names concatenated in dispatch order (or - if none), a single space, then the normal post-ack report on the same line.\n\nInput is 0 to 128 well-formed LF-terminated command lines with single spaces. H is exactly four hexadecimal digits (either case); N is one digit 0..5. Only READ and POLL produce output. Use only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
     "design": {
-      "skills": "Binary record decoding, signed deltas and bounds on both input and expansion.",
-      "rationale": "The cursor and sample count advance independently, with absolute restarts and late errors after a valid prefix.",
-      "risk": "Unsigned conversion can mask negative results. Tests hit both rails, extreme deltas and runs that just fill or exceed the page."
+      "skills": "Integrating board configuration, latched register semantics and a budgeted interrupt handler.",
+      "rationale": "The dispatch set comes from the console state, chip visibility function and board table. Acknowledgement can immediately reassert a level without authorizing another dispatch in the same poll.",
+      "risk": "A blanket clear loses unrouted, masked or deferred events. Exercise all three, keep pins high across polls and rerun the legacy boot trace."
     },
     "source_file": "main.c",
     "compile": [
@@ -77,26 +77,32 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/c/delta-page/reference.c",
-    "vectors": "benchmarks/c/delta-page/vectors.json",
+    "reference": "benchmarks/c/hub-dispatch/reference.c",
+    "vectors": "benchmarks/c/hub-dispatch/vectors.json",
     "mutations": [
       {
-        "description": "Interpret signed deltas as nonnegative offsets.",
-        "find": "long d = data[pos] * 256L + data[pos+1];\n            if (d >= 32768L) d -= 65536L;",
-        "replace": "long d = data[pos] * 256L + data[pos+1];",
-        "case": 1
+        "description": "Dispatch raw pending interrupts even when the board masks them.",
+        "find": "unsigned snapshot = visible(h), served = 0;",
+        "replace": "unsigned snapshot = h->pending, served = 0;",
+        "case": 5
       },
       {
-        "description": "Accept trailing bytes after the declared count.",
-        "find": "return pos == n ? count : 0;",
-        "replace": "return count;",
+        "description": "Acknowledge the entire visible snapshot, losing unrouted bits.",
+        "find": "ack(h, served);",
+        "replace": "ack(h, snapshot);",
+        "case": 4
+      },
+      {
+        "description": "Clear dispatched levels in software without applying the chip's reassertion rule.",
+        "find": "ack(h, served);",
+        "replace": "h->pending &= ~served;",
         "case": 3
       },
       {
-        "description": "Silently skip zero-length runs.",
-        "find": "k == 0 || k > count - used",
-        "replace": "k > count - used",
-        "case": 4
+        "description": "Spend a budget unit only on level interrupts.",
+        "find": "--budget;",
+        "replace": "if (routes[i].bit & LEVEL) --budget;",
+        "case": 2
       }
     ],
     "limits": {
@@ -218,17 +224,17 @@
     }
   },
   {
-    "id": "c-held-fifo",
+    "id": "c-uart-dma",
     "version": "1.0.0",
     "language": "C",
-    "category": "bugfix",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Fix this defective C11 program, preserving all specified behavior. Repair a byte FIFO with speculative reads. It starts empty and holds at most 8 letters total, ordered as a held prefix then a ready suffix. Each of 0 to 128 LF-terminated lines is one command below. Arguments follow a single space; W contains 1..9 uppercase ASCII letters and N is a digit 1..9. Syntax is guaranteed.\n\nPUT W: append all of W at the ready end if there is room. Held bytes still occupy space.\nTAKE N: move the first N ready bytes to the end of the held prefix and print just those N letters in order. Multiple takes may be outstanding.\nACK N: permanently remove the first N held bytes, freeing their space. This may cross take boundaries.\nCANCEL: make all remaining held bytes ready again ahead of the existing ready bytes, preserving FIFO order. Always succeeds.\nSTATE: print HELD READY FREE using single spaces. Represent each region by its letters in order, or - if empty, and free capacity by a decimal digit. Do not modify state.\n\nPUT, ACK and CANCEL print OK on success. PUT without space for the whole word, TAKE without enough ready bytes or ACK without enough held bytes prints NO with no state change.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\n#define CAP 8\nstatic char slots[CAP];\nstatic int head, held, ready;\n\nstatic int index_at(int offset) {\n    return (head + offset) % CAP;\n}\n\nstatic void show(int offset, int count) {\n    if (!count) putchar('-');\n    for (int i = 0; i < count; ++i) putchar(slots[index_at(offset + i)]);\n}\n\nint main(void) {\n    char op[7], word[10];\n    int n;\n    while (scanf(\"%6s\", op) == 1) {\n        if (!strcmp(op, \"PUT\")) {\n            if (scanf(\"%9s\", word) != 1) return 1;\n            n = (int)strlen(word);\n            if (n > CAP - ready) {\n                puts(\"NO\");\n                continue;\n            }\n            for (int i = 0; i < n; ++i)\n                slots[index_at(held + ready + i)] = word[i];\n            ready += n;\n        } else if (!strcmp(op, \"TAKE\")) {\n            if (scanf(\"%d\", &n) != 1) return 1;\n            if (n > ready) {\n                puts(\"NO\");\n                continue;\n            }\n            show(held, n);\n            putchar('\\n');\n            held += n;\n            ready -= n;\n            continue;\n        } else if (!strcmp(op, \"ACK\")) {\n            if (scanf(\"%d\", &n) != 1) return 1;\n            if (n > held) {\n                puts(\"NO\");\n                continue;\n            }\n            head = index_at(held);\n            held -= n;\n        } else if (!strcmp(op, \"CANCEL\")) {\n            ready = held;\n            held = 0;\n        } else {\n            show(0, held);\n            putchar(' ');\n            show(held, ready);\n            printf(\" %d\\n\", CAP - held - ready);\n            continue;\n        }\n        puts(\"OK\");\n    }\n    return 0;\n}\n",
+    "prompt": "Diagnose and repair this C11 replay tool for a UART receive driver. After a long session the tool sometimes returns stale letters. During bursts its loss report can also disagree with the serial analyzer. A baud change was logged at startup, but a hardware capture confirms every DMA snapshot is coherent and correct.\n\nThe DMA engine starts with six empty slots and writes incoming characters cyclically to slots 0..5, starting at 0. It increments an 8-bit counter initially zero once per character, wrapping from 255 to 0. Input is 0 to 128 well-formed LF-terminated commands with single spaces:\nDMA T IMAGE supplies the counter (canonical decimal 0..255) and the complete physical array in slot order after 0..255 arrivals since the previous DMA command (or startup). Characters are uppercase ASCII letters or digits; never-written slots contain a dot. All arrivals are accounted for at this command. Overwriting an unread character loses that character; retain the newest six. DMA prints nothing.\nREAD N consumes up to N unread characters, oldest first, without changing hardware. N is a digit 0..9. Print the characters concatenated (or - if none), one space, then the number lost since the preceding READ or startup in canonical decimal. Reset that loss tally even for READ 0.\n\nField logs (fresh starts; arrows show current stdout):\nDMA 254 EFABCD\nREAD 6 -> ABCDEF 248\nDMA 1 EFGHID\nREAD 2 -> ID 0\n\nDMA 5 ABCDE.\nDMA 8 GHCDEF\nDMA 10 GHIJEF\nREAD 6 -> EFGHIJ 2\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete corrected source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\n#define CAP 6u\n\nstatic char slots[CAP];\nstatic unsigned last, next, used, lost;\n\nstatic void snapshot(unsigned tick, const char *image) {\n    unsigned arrived = (tick + 256u - last) % 256u;\n    last = tick;\n    memcpy(slots, image, CAP);\n    next = tick % CAP;\n    used += arrived;\n    if (used > CAP) {\n        lost = used - CAP;\n        used = CAP;\n    }\n}\n\nstatic void drain(unsigned n) {\n    if (n > used) n = used;\n    unsigned head = (next + CAP - used) % CAP;\n    if (!n) putchar('-');\n    for (unsigned i = 0; i < n; ++i) putchar(slots[(head + i) % CAP]);\n    used -= n;\n    printf(\" %u\\n\", lost);\n    lost = 0;\n}\n\nint main(void) {\n    char cmd[5], image[7];\n    unsigned n;\n    while (scanf(\"%4s%u\", cmd, &n) == 2) {\n        if (!strcmp(cmd, \"DMA\")) {\n            if (scanf(\"%6s\", image) != 1) return 1;\n            snapshot(n, image);\n        } else drain(n);\n    }\n    return 0;\n}\n",
     "design": {
-      "skills": "Bounded circular storage, speculative reads, partial acknowledgement and rollback.",
-      "rationale": "Physical wrap and logical region boundaries differ. Producers can append while readers hold a prefix, including after partial release.",
-      "risk": "Repeated letters can hide order errors. Distinct runs cross the physical boundary and failed operations are followed by state probes."
+      "skills": "Isolating UART replay faults, modular producer counters, circular indexing and overrun accounting.",
+      "rationale": "The same trace has two clocks: a counter wraps every 256 arrivals and the physical cursor every six. A correct cursor alone cannot explain the understated loss across consecutive bursts.",
+      "risk": "Power-of-two rings or a drain after every snapshot hide these faults. Include multiple wraps, unchanged snapshots, unread tails and zero-length drains."
     },
     "source_file": "main.c",
     "compile": [
@@ -242,25 +248,25 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/c/held-fifo/reference.c",
-    "vectors": "benchmarks/c/held-fifo/vectors.json",
+    "reference": "benchmarks/c/uart-dma/reference.c",
+    "vectors": "benchmarks/c/uart-dma/vectors.json",
     "mutations": [
       {
-        "description": "Treat held bytes as free space when admitting a producer.",
-        "find": "n > CAP - held - ready",
-        "replace": "n > CAP - ready",
+        "description": "Derive the physical write position directly from the wrapping producer counter.",
+        "find": "next = (next + arrived) % CAP;",
+        "replace": "next = tick % CAP;",
         "case": 2
       },
       {
-        "description": "Advance the head beyond all outstanding takes on a partial ACK.",
-        "find": "head = index_at(n);",
-        "replace": "head = index_at(held);",
+        "description": "Keep only the last overrun before a drain.",
+        "find": "lost += used - CAP;",
+        "replace": "lost = used - CAP;",
         "case": 3
       },
       {
-        "description": "Replace the ready region on cancellation instead of restoring its prefix.",
-        "find": "ready += held;",
-        "replace": "ready = held;",
+        "description": "Leave already reported losses outstanding on an empty read.",
+        "find": "lost = 0;",
+        "replace": "if (n) lost = 0;",
         "case": 4
       }
     ],
@@ -377,62 +383,70 @@
     }
   },
   {
-    "id": "c-patch-register",
+    "id": "c-fence-retry",
     "version": "1.0.0",
     "language": "C",
-    "category": "instruction_following",
+    "category": "problem_diagnosis",
     "difficulty": "hard",
-    "kind": "coding",
-    "prompt": "Write a complete C11 program. Implement the backward-compatible patch interface for an eight-character device register. The initial register is ABCDEFGH, positions 0..7 left to right. Each of 0 to 128 LF-terminated lines is one transaction of 1..8 tokens separated by single spaces. Syntax is guaranteed. In these token forms d, s, n are each a single digit 0..9 and X is one uppercase ASCII letter:\nWdX writes X at d. TdX tests that position d equals X. Both require d in 0..7 or fail with RANGE. A valid test whose comparison fails gives MISMATCH.\nCsdn copies n characters from s to d. Require s+n <= 8 and d+n <= 8 even when n is zero, else RANGE. Overlap is allowed: read the entire source as it stands immediately before this copy, then write the destination.\n\nExecute in order; earlier edits in the same transaction are visible. On the first failing token, stop, discard all edits from this line and print ERROR I TEXT where ERROR is the specific word RANGE or MISMATCH, I the 1-based failing token index in decimal and TEXT the unchanged register. Do not validate later tokens first. Otherwise commit and print OK MM TEXT with the resulting register. MM is exactly two uppercase hex digits encoding the change mask: bit i (weight 2^i) is set precisely when position i differs between the start and end of the transaction. Use one space between output fields. Continue from the committed register on the next line.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "kind": "diagnosis",
+    "prompt": "An Android graphics HAL replay loses its trace after a frame submission retries. Diagnose the following single-threaded C11 model, not real OS calls. There are no other operations or allocation failures. Initially exactly handles 0..7 are live; the job owns fence handle 7. Each open or duplicate allocates the lowest vacant nonnegative number. duplicate creates a separate handle to the same object. release closes the current occupant of a number, not other handles to that object.\n\nqueue takes ownership on entry. On AGAIN it closes its argument before returning; on OK the worker keeps it live through the end of the log. service runs the listed trace operations in order. Each trace open records its handle number for later appends. append uses the recorded number: it returns BAD_ID if vacant, WRITTEN if a trace, NOT_TRACE if some other object. The job must keep its original fence for retry until OK.\n\ntypedef struct { int fence; } Job;\nenum { OK, AGAIN };\nint ready(void), duplicate(int), queue(int);\nvoid service(void), release(int);\n\nstatic int stage(int *arg) {\n    if (!ready()) return AGAIN;\n    int fd = *arg;\n    *arg = -1;\n    return queue(fd);\n}\n\nint attempt(Job *j) {\n    int copy = duplicate(j->fence);\n    int arg = copy;\n    int rc = stage(&arg);\n    service();\n    if (rc == AGAIN) release(copy);\n    else { release(j->fence); j->fence = -1; }\n    return rc;\n}\n\nLog, same job throughout:\n1 ready=0; service: open trace A; returned AGAIN\n2 ready=1; queue returned AGAIN; service: close A, open trace B; returned AGAIN\n3 ready=1; queue returned OK; service: none; returned OK\n4 append to B failed; display deadline warning\n\nSelect one root cause of the append failure, all and only true checkpoint observations as evidence, and one final impact. Return exactly one JSON object with keys root_cause (string ID), evidence (array of distinct string IDs, order irrelevant), impact (string ID). No prose.\n\nRoot cause:\nR1: Closing A also releases the original fence because both are job resources.\nR2: Retry cleanup uses the saved duplicate number even on the path that transferred ownership.\nR3: The not-ready path fails to release its unsubmitted duplicate, exhausting handles.\nR4: Success cleanup closes the worker's handle instead of the job's original.\n\nEvidence:\nE1: Trace A is allocated handle 8.\nE2: Immediately after stage in attempt 1, arg still equals copy.\nE3: Immediately after stage in attempt 2, arg is -1 and handle 8 is vacant.\nE4: service in attempt 2 assigns B the same number previously recorded for A.\nE5: At the return of attempt 2, the job still owns handle 7 but B's recorded number is vacant.\nE6: The duplicate in attempt 3 has a different number from the duplicate in attempt 2.\n\nImpact:\nI1: append returns BAD_ID; B's number is still vacant.\nI2: append returns NOT_TRACE; B's number now refers to the worker's fence.\nI3: append returns NOT_TRACE; B's number refers to the original fence still owned by the job.",
     "design": {
-      "skills": "Atomic batch editing, overlap-safe copies and exact diagnostic compatibility.",
-      "rationale": "Each copy sees prior edits but not its own writes. Failure order, visible rollback and net rather than touched bits all affect output.",
-      "risk": "A forward loop can corrupt rightward overlap; reading from the transaction start misses earlier writes. Tests distinguish these and restore edited bytes before commit."
+      "skills": "Tracing fence ownership transfer, retry paths and numeric handle reuse across unrelated subsystems.",
+      "rationale": "Two identical return codes have different ownership postconditions. The immediate close and later reuse separate the corrupting operation from the observed failure.",
+      "risk": "A double release need not target a vacant handle. Track the allocator through trace rotation and the successful retry rather than assuming a bad handle or blaming the deadline warning."
     },
-    "source_file": "main.c",
-    "compile": [
-      "cc",
-      "-std=c11",
-      "-O2",
-      "-o",
-      "{artifact}",
-      "{source}"
-    ],
-    "run": [
-      "{artifact}"
-    ],
-    "reference": "benchmarks/c/patch-register/reference.c",
-    "vectors": "benchmarks/c/patch-register/vectors.json",
-    "mutations": [
-      {
-        "description": "Copy left to right without protecting overlapped input.",
-        "find": "memmove(work + b, work + a, n);",
-        "replace": "for (int i = 0; i < n; ++i) work[b+i] = work[a+i];",
-        "case": 2
+    "diagnosis": {
+      "answer": {
+        "root_cause": "R2",
+        "evidence": [
+          "E2",
+          "E3",
+          "E5"
+        ],
+        "impact": "I2"
       },
-      {
-        "description": "Run tests against committed text rather than earlier edits.",
-        "find": "work[a] != p[2]",
-        "replace": "live[a] != p[2]",
-        "case": 3
-      },
-      {
-        "description": "Encode positions from the high bit down.",
-        "find": "mask |= 1u << i;",
-        "replace": "mask |= 1u << (7 - i);",
-        "case": 1
-      },
-      {
-        "description": "Source all copies from the beginning of the batch.",
-        "find": "memmove(work + b, work + a, n);",
-        "replace": "memmove(work + b, live + a, n);",
-        "case": 4
-      }
-    ],
+      "faulty_answers": [
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E2",
+            "E3",
+            "E5"
+          ],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E5"
+          ],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E5",
+            "E6"
+          ],
+          "impact": "I2"
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E5"
+          ],
+          "impact": "I1"
+        }
+      ],
+      "explanation": "Attempt 1 retains duplicate 8 through service, so A gets 9. Cleanup correctly frees 8. Attempt 2 transfers 8 and queue closes it; service closes 9 and assigns 8 to B. The stale release(copy) closes B while the job retains 7. Attempt 3 gives 8 to the worker and releases 7. B's cached 8 now selects a live fence, so append returns NOT_TRACE."
+    },
     "limits": {
-      "time_seconds": 10,
-      "memory_mb": 256,
-      "output_bytes": 65536
+      "output_bytes": 4096
     }
   },
   {

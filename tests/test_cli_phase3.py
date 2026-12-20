@@ -61,7 +61,7 @@ class CliTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         _configuration()
                     with patch("llm_coding_bench.cli.execute_task") as execute:
-                        self.assertEqual(main(["--task", "typescript-review-cache"]), 2)
+                        self.assertEqual(main(["--task", "python-review-overlay"]), 2)
                         execute.assert_not_called()
                     self.assertFalse(Path("results").exists())
             Path("config.toml").write_text("BENCH_TIMEOUT = 42\n")
@@ -70,7 +70,7 @@ class CliTests(unittest.TestCase):
                 seen.append(dict(connection))
                 return fake_task(task, connection, sandbox_runner)
             with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate):
-                self.assertEqual(main(["--task", "typescript-review-cache"]), 0)
+                self.assertEqual(main(["--task", "python-review-overlay"]), 0)
             result = json.loads(next(Path("results").glob("*.json")).read_text())
             self.assertEqual(seen[0]["timeout"], 42)
             self.assertEqual(result["request_policy"]["timeout"], 42)
@@ -84,7 +84,7 @@ class CliTests(unittest.TestCase):
             def evaluate(task, connection, sandbox_runner):
                 seen.append(dict(connection))
                 return fake_task(task, connection, sandbox_runner)
-            args = ["--task", "typescript-review-cache"]
+            args = ["--task", "python-review-overlay"]
             with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate):
                 self.assertEqual(main(args), 0)
             self.assertEqual(seen[0]["model"], "literal-model")
@@ -110,14 +110,18 @@ class CliTests(unittest.TestCase):
             path = next(Path("results").glob("*.json"))
             text = path.read_text()
             result = json.loads(text)
-            self.assertEqual(len(result["tasks"]), 60)
+            self.assertEqual(len(result["tasks"]), 40)
+            self.assertEqual(result["scores"]["coding"]["total"], 30)
+            self.assertEqual(result["scores"]["tool_calling"]["total"], 10)
             self.assertEqual(result["mode"], "full")
-            self.assertEqual(result["dataset"]["version"], "4.0.0")
-            self.assertEqual(result["details"]["breakdowns"]["difficulty"]["expert"]["total"], 12)
+            self.assertEqual(result["dataset"]["version"], "5.0.0")
+            self.assertEqual(result["details"]["breakdowns"]["difficulty"]["expert"]["total"], 8)
             report = path.with_suffix(".md").read_text(encoding="utf-8")
-            self.assertIn("Dataset version: `4.0.0`", report)
+            self.assertIn("Dataset version: `5.0.0`", report)
             self.assertIn(result["dataset"]["sha256"], report)
-            self.assertIn("| expert | 100.00% (12/12)", report)
+            self.assertIn("| expert | 100.00% (8/8)", report)
+            self.assertIn("| problem_diagnosis | 100.00% (6/6)", report)
+            self.assertIn("| context_understanding | 100.00% (3/3)", report)
             self.assertEqual(result["status"], "Complete")
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, path.with_suffix(".md").read_text())
@@ -132,7 +136,7 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(checkpoint["tasks"][0]["status"], "Skipped")
                     return fake_task(task, connection, sandbox_runner)
                 with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate):
-                    self.assertEqual(main(["--task", "typescript-review-cache"]), 0)
+                    self.assertEqual(main(["--task", "python-review-overlay"]), 0)
                 self.assertEqual(json.loads(next(Path("results").glob("*.json")).read_text())["tasks"][0]["status"], "Passed")
 
     def test_short_secret_is_removed_from_model_tool_metadata(self):
@@ -146,7 +150,7 @@ class CliTests(unittest.TestCase):
                 result["tool_calls"] = [{"name": "toolxyZ", "arguments": {"keyxyZ": "valuexyZ"}}]
                 return result
             with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate):
-                self.assertEqual(main(["--task", "typescript-review-cache"]), 0)
+                self.assertEqual(main(["--task", "python-review-overlay"]), 0)
             path = next(Path("results").glob("*.json"))
             self.assertNotIn(secret, path.read_text())
             self.assertNotIn(secret, path.with_suffix(".md").read_text())
@@ -155,7 +159,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "fixture", "BENCH_API_KEY": "a"}, clear=True):
             with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task):
-                self.assertEqual(main(["--task", "typescript-review-cache"]), 0)
+                self.assertEqual(main(["--task", "python-review-overlay"]), 0)
             result = json.loads(next(Path("results").glob("*.json")).read_text())
             self.assertEqual(result["tasks"][0]["status"], "Passed")
             self.assertEqual(result["model"]["id"], "fixture")
@@ -164,7 +168,7 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(os.environ, {}, clear=True):
             config = {"BENCH_MODEL": "invalid\ud800model", "BENCH_BASE_URL": "http://127.0.0.1/v1", "BENCH_API_KEY": "", "BENCH_TIMEOUT": 600}
             with patch("llm_coding_bench.cli._configuration", return_value=config):
-                self.assertEqual(main(["--task", "typescript-review-cache"]), 2)
+                self.assertEqual(main(["--task", "python-review-overlay"]), 2)
             self.assertFalse(list(Path("results").glob("*.json")))
             self.assertFalse(list(Path("results").glob("*.md")))
 
@@ -173,7 +177,7 @@ class CliTests(unittest.TestCase):
                 os.environ, {"BENCH_MODEL": "my-xyz-model", "BENCH_BASE_URL": "http://xyz.example/v1",
                              "BENCH_API_KEY": "xyz"}, clear=True):
             with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task):
-                self.assertEqual(main(["--task", "typescript-review-cache"]), 0)
+                self.assertEqual(main(["--task", "python-review-overlay"]), 0)
             path = next(Path("results").glob("*.json"))
             self.assertNotIn("xyz", path.name)
             self.assertNotIn("xyz", path.read_text())
@@ -195,7 +199,7 @@ class CliTests(unittest.TestCase):
             def evaluate(task, connection, sandbox_runner):
                 captured.append(dict(connection))
                 return fake_task(task, connection, sandbox_runner)
-            args = ["--task", "typescript-review-cache"]
+            args = ["--task", "python-review-overlay"]
             text = io.StringIO()
             with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate), contextlib.redirect_stdout(text):
                 self.assertEqual(main(args), 0)
@@ -213,12 +217,13 @@ class CliTests(unittest.TestCase):
             results = [json.loads(path.read_text()) for path in paths]
             self.assertEqual({item["model"]["id"] for item in results}, {"org/model:one", "other/model"})
             self.assertIn("Q4/Heretic", [item["label"] for item in results])
-            self.assertTrue(all(result["mode"] == "typescript-review-cache" for result in results))
+            self.assertTrue(all(result["mode"] == "python-review-overlay" for result in results))
 
     def test_selection_conflicts_and_unknown_values_fail_before_api(self):
         invalid = (["--smoke", "--language", "go"], ["--smoke", "--task", "go-health-gate"],
                    ["--language", "go", "--task", "go-health-gate"],
                    ["--language", "not-a-language"], ["--task", "not-a-task"],
+                   ["--language", "bash"], ["--language", "typescript"],
                    ["--language", "smoke"], ["--task", "smoke"])
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "fixture"}, clear=True):
@@ -242,12 +247,12 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "fixture"}, clear=True), patch(
                 "llm_coding_bench.cli.execute_task", side_effect=unavailable) as execute, contextlib.redirect_stderr(error):
-            self.assertEqual(main(["--smoke"]), 2)
+            self.assertEqual(main(["--language", "go"]), 2)
             self.assertEqual(execute.call_count, 5)
             path = next(Path("results").glob("*.json"))
             result = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "Incomplete")
-            self.assertEqual([t["status"] for t in result["tasks"]], ["API Error"] * 5 + ["Skipped"])
+            self.assertEqual([t["status"] for t in result["tasks"]], ["API Error"] * 5 + ["Skipped"] * 5)
             self.assertIsNone(result["scores"]["overall"]["percent"])
             self.assertIn("5 consecutive API", result["stop_reason"])
             self.assertIn(result["stop_reason"], error.getvalue())
@@ -287,7 +292,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result["status"], "Incomplete")
             self.assertEqual(result["mode"], "smoke")
             self.assertEqual(result["tasks"][0]["status"], "Passed")
-            self.assertEqual([task["status"] for task in result["tasks"][1:]], ["Skipped"] * 5)
+            self.assertEqual([task["status"] for task in result["tasks"][1:]], ["Skipped"] * 3)
             self.assertIn("Incomplete", path.with_suffix(".md").read_text())
             self.assertIsNone(result["scores"]["overall"]["percent"])
 
@@ -306,6 +311,6 @@ class CliTests(unittest.TestCase):
             result = json.loads(next(Path("results").glob("*.json")).read_text())
             self.assertEqual(result["status"], "Incomplete")
             self.assertEqual([task["status"] for task in result["tasks"]],
-                             ["Infrastructure Error"] * 5 + ["Passed"])
+                             ["Infrastructure Error"] * 3 + ["Passed"])
             self.assertIsNone(result["environment"]["docker"])
             self.assertIsNone(result["scores"]["overall"]["percent"])

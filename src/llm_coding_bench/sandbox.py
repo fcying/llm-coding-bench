@@ -63,10 +63,8 @@ _BUILD_LABEL = "llm-coding-bench.build-hash"
 _metadata: dict[str, dict] = {}
 _LANGUAGES = {
     "python": ("main.py", None, ["python3", "-I", "main.py"]),
-    "bash": ("main.sh", None, ["bash", "--noprofile", "--norc", "main.sh"]),
     "c": ("main.c", ["gcc", "-std=c11", "-O2", "main.c", "-o", "program"], ["./program"]),
     "go": ("main.go", ["go", "build", "-o", "program", "main.go"], ["./program"]),
-    "typescript": ("main.ts", ["tsc", "--strict", "--target", "ES2020", "--module", "commonjs", "--outDir", ".", "main.ts"], ["node", "main.js"]),
 }
 
 
@@ -137,11 +135,11 @@ def ensure_image(rebuild: bool = False) -> dict:
     image_id = inspected[0]
     if image_id not in _metadata:
         versions = _control(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", image_id,
-                             "-c", "python3 --version; gcc --version | head -n 1; go version; node --version; tsc --version; bash --version | head -n 1"], timeout=60)
+                             "-c", "python3 --version; gcc --version | head -n 1; go version"], timeout=60)
         lines = versions.stdout.decode("utf-8", "replace").strip().splitlines()
-        if versions.returncode or len(lines) != 6:
+        if versions.returncode or len(lines) != 3:
             raise SandboxError("Docker toolchain inspection failed")
-        _metadata[image_id] = dict(zip(("python", "c", "go", "node", "typescript", "bash"), lines))
+        _metadata[image_id] = dict(zip(("python", "c", "go"), lines))
     return {"build_hash": digest, "image_id": image_id, "base_digest": base_digest,
             "image_name": _IMAGE_NAME, "toolchains": dict(_metadata[image_id])}
 
@@ -359,7 +357,6 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
         if image is None:
             image = ensure_image()["image_id"]
         filename, compile_command, run_command = _LANGUAGES[language]
-        artifact_name = "main.js" if language == "typescript" else "program"
         artifact = None
         for case in cases:
             name = "lcb-" + uuid.uuid4().hex
@@ -411,8 +408,8 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
                         if remaining <= 0:
                             raise SandboxError("Docker setup timed out")
                         status, code, encoded, _ = _exec(
-                            container, ["sh", "-c", 'test -f "$1" && test ! -L "$1" && base64 -w 0 "$1"',
-                                        "sh", artifact_name], b"", remaining, total_timeout=remaining,
+                            container, ["sh", "-c", "test -f program && test ! -L program && base64 -w 0 program"],
+                            b"", remaining, total_timeout=remaining,
                             output_limit=_MAX_ENCODED_ARTIFACT)
                         if status != "ok" or code:
                             raise SandboxError("Docker compiled artifact transfer failed or exceeded size limit")
@@ -428,10 +425,9 @@ def run_candidate(source: str, language: str, cases: Sequence[str], *,
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise SandboxError("Docker setup timed out")
-                    mode = "644" if language == "typescript" else "755"
                     status, code, _, _ = _exec(
-                        container, ["sh", "-c", 'base64 -d > "$1" && chmod "$2" "$1"',
-                                    "sh", artifact_name, mode], artifact, remaining, total_timeout=remaining)
+                        container, ["sh", "-c", "base64 -d > program && chmod 755 program"],
+                        artifact, remaining, total_timeout=remaining)
                     if status != "ok" or code:
                         raise SandboxError("Docker compiled artifact transfer failed")
                 remaining = deadline - time.monotonic()

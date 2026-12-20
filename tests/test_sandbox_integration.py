@@ -31,14 +31,13 @@ class DockerIntegrationTests(unittest.TestCase):
     def run_code(self, source, language, cases=("",), **kwargs):
         return sandbox.run_candidate(source, language, cases, image_id=self.metadata["image_id"], **kwargs)
 
-    def test_five_toolchains(self):
+    def test_candidate_toolchains(self):
         programs = {
             "python": 'print("ok")\n',
-            "bash": 'printf "ok\\n"\n',
             "c": '#include <stdio.h>\nint main(void) { puts("ok"); return 0; }\n',
             "go": 'package main\nimport "fmt"\nfunc main(){fmt.Println("ok")}\n',
-            "typescript": 'console.log("ok");\n',
         }
+        self.assertEqual(self.metadata["toolchains"].keys(), programs.keys())
         for language, source in programs.items():
             with self.subTest(language=language):
                 result = self.run_code(source, language, memory_mib=1024)
@@ -63,7 +62,6 @@ open(p, "w").close()
         programs = {
             "c": '#include <stdio.h>\nint main(void) { int n; scanf("%d", &n); printf("%d\\n", n); }\n',
             "go": 'package main\nimport "fmt"\nfunc main(){var n int; fmt.Scan(&n); fmt.Println(n)}\n',
-            "typescript": 'declare function require(name: string): any;\nconsole.log(require("fs").readFileSync(0, "utf8").trim());\n',
         }
         for language, source in programs.items():
             with self.subTest(language=language):

@@ -22,7 +22,7 @@ class ImageTests(unittest.TestCase):
     def setUp(self):
         sandbox._metadata.clear()
         self.digest = hashlib.sha256(sandbox._DOCKERFILE.read_bytes()).hexdigest()
-        self.versions = b"Python 3\ngcc 14\ngo version go1\nv22\nVersion 5\nGNU bash\n"
+        self.versions = b"Python 3\ngcc 14\ngo version go1\n"
 
     def inspected(self, image=IMAGE, label=None):
         return completed(output=(json.dumps(image) + " " + json.dumps(label) + "\n").encode())
@@ -218,18 +218,12 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.commands if c[0] == "create"]), 2)
         self.assertEqual(len([c for c in self.commands if c[0] == "rm"]), 2)
 
-    @patch("llm_coding_bench.sandbox._exec")
-    def test_typescript_empty_artifact_is_preserved_across_cases(self, execute):
-        execute.side_effect = [("ok", 0, "", ""), ("ok", 0, "", ""),
-                               ("ok", 0, "", ""), ("ok", 0, "", ""),
-                               ("ok", 0, "", ""), ("ok", 0, "", ""),
-                               ("ok", 0, "", "")]
-        with patch.object(sandbox, "_control", side_effect=self.control):
-            result = sandbox.run_candidate("", "typescript", ["", ""], image_id=IMAGE)
-        self.assertEqual(result.status, "ok")
-        self.assertEqual(sum(call.args[1][0] == "tsc" for call in execute.call_args_list), 1)
-        self.assertEqual(execute.call_args_list[4].args[1][-2:], ["main.js", "644"])
-        self.assertEqual(execute.call_args_list[4].args[2], b"")
+    @patch("llm_coding_bench.sandbox.ensure_image")
+    def test_removed_languages_are_rejected_before_docker(self, image):
+        for language in ("bash", "typescript"):
+            result = sandbox.run_candidate("", language, [""])
+            self.assertEqual(result.status, "sandbox_error")
+        image.assert_not_called()
 
     @patch("llm_coding_bench.sandbox._exec")
     def test_bad_or_oversized_artifact_fails_closed_and_cleans_up(self, execute):

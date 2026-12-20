@@ -14,7 +14,7 @@ from llm_coding_bench.scoring import output_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = ROOT / "benchmarks"
-LANGUAGES = {"Go", "C", "Python", "Bash", "TypeScript", "JSON"}
+LANGUAGES = {"Go", "C", "Python", "JSON"}
 
 
 def asset(name):
@@ -34,12 +34,12 @@ class DatasetTests(unittest.TestCase):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "4.0.0")
-        # Hash of the last 3.0.0 dataset (218a440, LF checkout).
+        self.assertEqual(self.manifest["version"], "5.0.0")
+        # Last 4.0.0 dataset, LF checkout.
         self.assertNotEqual(dataset_hash(DATASET),
-                            "sha256:35a44cb1a95e8dd75e681c174b6e6fe27d36f219c8ea5bce73f31f87b8e2d169")
+                            "sha256:750a43d486edda84d0a93f8d9095ec31c2cc011ff4211cdb67a9ab7309516591")
         full = select_tasks(self.manifest, self.tasks, "full")
-        self.assertEqual(len({t["id"] for t in full}), 60)
+        self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)
         for language in LANGUAGES:
             with self.subTest(language=language):
@@ -47,13 +47,17 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual({t["language"] for t in tasks}, {language})
                 self.assertEqual(Counter(t["difficulty"] for t in tasks),
                                  {"easy": 1, "medium": 3, "hard": 4, "expert": 2})
-                categories = {"code_generation": 3, "bugfix": 3, "review": 2, "instruction_following": 2}
+                categories = {"code_generation": 2, "bugfix": 2, "review": 2, "instruction_following": 1,
+                              "context_understanding": 1, "problem_diagnosis": 2}
                 if language == "JSON":
                     categories = {"tool_use": 10}
+                else:
+                    diagnoses = [t["kind"] for t in tasks if t["category"] == "problem_diagnosis"]
+                    self.assertCountEqual(diagnoses, ["coding", "diagnosis"])
                 self.assertEqual(Counter(t["category"] for t in tasks), categories)
         smoke = select_tasks(self.manifest, full, "smoke")
         self.assertEqual({t["language"] for t in smoke}, LANGUAGES)
-        self.assertEqual(Counter(t["kind"] for t in smoke), {"coding": 5, "tool": 1})
+        self.assertEqual(Counter(t["kind"] for t in smoke), {"coding": 3, "tool": 1})
         self.assertEqual({t["difficulty"] for t in smoke}, {"easy"})
         for task in full:
             self.assertEqual(select_tasks(self.manifest, full, task["id"], task_id=task["id"]), [task])
@@ -66,7 +70,8 @@ class DatasetTests(unittest.TestCase):
             with self.subTest(task=task["id"]):
                 self.assertRegex(task["id"], r"^[a-z][a-z0-9-]+$")
                 self.assertTrue(task["version"] and task["prompt"].strip())
-                self.assertEqual(task["kind"], kinds.get(task["category"], "coding"))
+                if task["category"] != "problem_diagnosis":
+                    self.assertEqual(task["kind"], kinds.get(task["category"], "coding"))
                 for field in ("skills", "rationale", "risk"):
                     self.assertTrue(task["design"][field].strip())
                 self.assertGreater(task["limits"]["output_bytes"], 0)
@@ -98,6 +103,33 @@ class DatasetTests(unittest.TestCase):
                     self.assertIn(mutation["case"], range(len(cases)))
         self.assertEqual(paths, {p.relative_to(ROOT).as_posix() for p in DATASET.rglob("*") if p.is_file()})
 
+    def evaluate_answer(self, task, answer):
+        def reply(*args):
+            message = {"content": json.dumps(answer)}
+            return {"response": {"choices": [{"message": message}]}, "duration_seconds": 0.1,
+                    "first_content_seconds": None, "attempts": 1}
+
+        return execute_task(task, {"model": "test", "api_key": "", "base_url": ""}, request=reply)
+
+    def test_diagnosis_requires_all_three_parts_without_evidence_order(self):
+        for task in self.tasks:
+            if task["kind"] != "diagnosis":
+                continue
+            with self.subTest(task=task["id"]):
+                diagnosis = task["diagnosis"]
+                answer = diagnosis["answer"]
+                self.assertEqual(set(answer), {"root_cause", "evidence", "impact"})
+                self.assertTrue(answer["evidence"])
+                self.assertEqual(len(set(answer["evidence"])), len(answer["evidence"]))
+                reordered = dict(answer, evidence=list(reversed(answer["evidence"])))
+                self.assertEqual(self.evaluate_answer(task, reordered)["status"], "Passed")
+                reasons = set()
+                for faulty in diagnosis["faulty_answers"]:
+                    result = self.evaluate_answer(task, faulty)
+                    self.assertEqual(result["status"], "Failed")
+                    reasons.add(result["reason"])
+                self.assertTrue({"incorrect_root_cause", "incorrect_evidence", "incorrect_impact"} <= reasons)
+
     def test_review_answers_detect_both_omissions_and_false_positives(self):
         for task in self.tasks:
             if task["kind"] != "review":
@@ -111,14 +143,7 @@ class DatasetTests(unittest.TestCase):
                 self.assertLess(set(correct), set(ids))
                 self.assertGreaterEqual(len(review["faulty_answers"]), 2)
                 answers = [{"selected_ids": list(reversed(correct))}, *review["faulty_answers"]]
-                results = []
-                for answer in answers:
-                    message = {"content": json.dumps(answer)}
-                    reply = {"response": {"choices": [{"message": message}]}, "duration_seconds": 0.1,
-                             "first_content_seconds": None, "attempts": 1}
-                    result = execute_task(task, {"model": "test", "api_key": "", "base_url": ""},
-                                          request=lambda *args, reply=reply: reply)
-                    results.append(result)
+                results = [self.evaluate_answer(task, answer) for answer in answers]
                 self.assertEqual(results[0]["status"], "Passed")
                 self.assertTrue(all(r["status"] == "Failed" for r in results[1:]))
                 self.assertTrue(any(r["fn"] for r in results[1:]))

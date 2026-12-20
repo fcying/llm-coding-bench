@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "SAMPLE 8024\nREAD\nCLEAR 8004\nREAD\nSAMPLE 0000\nBLOCK 0000\nREAD\n",
+      "expected": "8024 8004\n8020 8000\n8020 8020\n"
+    },
+    {
+      "input": "BLOCK 0000\nSAMPLE 8125\nSAMPLE 0000\nPOLL 0\nPOLL 2\nPOLL 2\nPOLL 5\nPOLL 1\n",
+      "expected": "- 8125 8125\nTP 0121 0121\nAF 0001 0001\nM 0000 0000\n- 0000 0000\n"
+    },
+    {
+      "input": "SAMPLE 8105\nPOLL 4\nPOLL 1\nSAMPLE 0105\nPOLL 5\nCLEAR FFFF\nREAD\nSAMPLE 0000\nREAD\nPOLL 2\nSAMPLE 0005\nPOLL 5\n",
+      "expected": "TPFM 8100 8100\nP 8100 8100\nPF 0100 0100\n0100 0100\n0100 0100\nF 0000 0000\nTM 0000 0000\n"
+    },
+    {
+      "input": "SAMPLE ffff\nSAMPLE 0000\nBLOCK 8001\nREAD\nPOLL 5\nPOLL 5\nBLOCK 0000\nPOLL 1\nPOLL 5\nPOLL 3\nCLEAR 7eDa\nREAD\n",
+      "expected": "FFFF 7FFE\nTAF FEDB 7EDA\n- FEDB 7EDA\nP 7EDB 7EDB\nM 7EDA 7EDA\n- 7EDA 7EDA\n0000 0000\n"
+    },
+    {
+      "input": "READ\nSAMPLE 0025\nPOLL 5\nPOLL 5\nBLOCK 0000\nPOLL 5\nSAMPLE 0025\nREAD\nSAMPLE 0021\nSAMPLE 0025\nREAD\nBLOCK FFFF\nPOLL 3\nCLEAR 0004\nREAD\n",
+      "expected": "0000 0000\nTM 0020 0000\n- 0020 0000\nA 0000 0000\n0000 0000\n0004 0004\n- 0004 0000\n0000 0000\n"
+    }
+  ]
+}

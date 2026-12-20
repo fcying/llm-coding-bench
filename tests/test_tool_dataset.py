@@ -37,6 +37,8 @@ def replay(task, rounds, finish, choices=None):
 
 class ToolDatasetTests(unittest.TestCase):
     def test_schemas_and_call_dependencies(self):
+        scenarios = [task["tool"]["scenario"] for task in TASKS]
+        self.assertCountEqual(scenarios, ["basic", "code_search", "dependencies", "recovery", "repair"] * 2)
         types = {"integer": int, "boolean": bool, "string": str, "object": dict, "array": list}
         for task in TASKS:
             with self.subTest(task=task["id"]):

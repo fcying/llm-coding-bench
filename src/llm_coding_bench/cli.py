@@ -163,9 +163,9 @@ def _slug(value, maximum):
     return value[:maximum]
 
 
-def _new_result_paths(directory, model, mode, label):
+def _new_result_paths(directory, model, mode, label, started_at):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    stamp = started_at.strftime("%Y%m%d_%H%M%S")
     pieces = [_slug(model, 48), _slug(mode, 80)]
     if label:
         pieces.append(_slug(label, 32))
@@ -256,7 +256,8 @@ def main(argv=None):
         label = _redact(args.label, key, True)
         safe_model = _redact(model, key, True)
         fingerprint = dataset_hash(dataset)
-        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label)
+        started_at = datetime.now(timezone.utc).astimezone()
+        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at)
         connection = {"model": model, "base_url": base_url, "api_key": key,
                       "timeout": config["BENCH_TIMEOUT"]}
         result = {"schema_version": "3.0", "benchmark_version": __version__,
@@ -264,7 +265,7 @@ def main(argv=None):
                               "task_ids": [task["id"] for task in tasks]},
                   "mode": mode, "filters": {"language": args.language, "task": args.task},
                   "status": "Incomplete", "label": label,
-                  "started_at": datetime.now(timezone.utc).isoformat(),
+                  "started_at": started_at.isoformat(),
                   "model": {"id": safe_model, "base_url": _redact(base_url, key, True)},
                   "request_policy": {"stream": True, "stream_options": {"include_usage": True},
                                      "timeout": config["BENCH_TIMEOUT"], "connect_timeout": 10, "retries": 2},

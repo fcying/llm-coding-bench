@@ -1,11 +1,9 @@
 {
-  "version": "4.0.0",
+  "version": "5.0.0",
   "includes": [
     "go/tasks.json",
     "c/tasks.json",
     "python/tasks.json",
-    "bash/tasks.json",
-    "typescript/tasks.json",
     "tools/tasks.json"
   ],
   "suites": {
@@ -13,9 +11,7 @@
       "go-health-gate",
       "c-port-field",
       "python-log-level",
-      "bash-flag-split",
-      "typescript-event-tag",
-      "tool-parcel-status"
+      "tool-build-status"
     ]
   },
   "tasks": []
