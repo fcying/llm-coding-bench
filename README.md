@@ -11,11 +11,19 @@ python run.py --list-models
 python run.py --model your-model-id --smoke
 ```
 
-Set `BENCH_MODEL` for a default model. `--model` overrides it for one run. With one available model, requests use its ID while filenames and reports keep your chosen name. JSON records the ID sent as `model.request_id`. With multiple models, an unknown ID stops the run. If `/models` fails or lists no models, runs warn and use your configured ID. `--list-models` reports the error instead.
+Requests and reports use the server's model ID, falling back to `--model` or `BENCH_MODEL` if `/models` provides none. A single model is selected automatically. With multiple models, specify a listed ID. Use `--label Q4_K_M` to distinguish quantizations.
 
 The API defaults to `http://127.0.0.1:8000/v1`. Set `BENCH_BASE_URL` for a different endpoint and `BENCH_API_KEY` if authentication is required. To change the request timeout (600 seconds by default), edit `BENCH_TIMEOUT` in [config.toml](config.toml).
 
-## Usage
+## Agent mode
+
+Open the repository in a coding agent and send `start`. The [skill](.agents/skills/agent-bench/SKILL.md) runs all 40 tasks and saves JSON and Markdown reports in `results/agent/`. The agent needs file and command access, Python 3.11+ and Docker, but no benchmark API configuration. The benchmark imposes no token budget or answering deadline.
+
+**Agent mode is an honor-system benchmark.** The skill tells the agent not to read solutions, grading data, past reports or Git history, but it does not restrict repository access. Docker isolates submitted programs, not the agent.
+
+The skill prefers `isolated`: a fresh context per task, shared across that task's tool calls. Otherwise it uses `shared`: one session for the entire run. The host manages context compression; the skill never forces it. Reports record the answering agent, model ID and context mode when known. Compare runs using the same mode.
+
+## API usage
 
 ```sh
 python run.py                          # Run all 40 tasks

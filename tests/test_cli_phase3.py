@@ -48,14 +48,17 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(main(["--task", "python-review-overlay", "--label", "mapped"]), 0)
             self.assertEqual(execute.call_args.args[1]["model"], "org/private-key")
             path = next(Path("results").glob("*_mapped_*.json"))
-            self.assertEqual(json.loads(path.read_text())["model"]["request_id"], "org/*")
+            model = json.loads(path.read_text())["model"]
+            self.assertEqual(model["id"], "org/*")
+            self.assertEqual(model["configured_id"], "alias")
+            self.assertNotIn("private-key", path.name)
             self.assertNotIn("private-key", path.with_suffix(".md").read_text())
             self.assertNotIn("private-key", errors.getvalue())
 
 
 class CliTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("llm_coding_bench.cli._check_model", side_effect=lambda url, key, timeout, model: model))
+        self.enterContext(patch("llm_coding_bench.cli.list_models", return_value=[]))
 
     def test_redaction_marker_cannot_reveal_or_repeat_key(self):
         once = _redact("beforeREDACTEDafter", "REDACTED", True)
@@ -136,7 +139,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(seen[0]["timeout"], 42)
             self.assertEqual(result["request_policy"]["timeout"], 42)
 
-    def test_literal_config_overrides_environment_and_empty_model_fails(self):
+    def test_literal_config_overrides_environment_when_discovery_is_empty(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "env-model", "BENCH_BASE_URL": "http://env/v1",
                              "BENCH_API_KEY": "env-secret"}, clear=True):

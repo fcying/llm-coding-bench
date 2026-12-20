@@ -189,9 +189,12 @@ def report(result):
              f"Status: **{_cell(result.get('status'))}**",
              f"Language filter: `{_cell(filters.get('language'))}`",
              f"Task filter: `{_cell(filters.get('task'))}`"]
+    if "agent" in result:
+        lines.append(f"Agent: `{_cell(result['agent'])}`")
+        lines.append(f"Context mode: `{_cell(result.get('context_mode'))}`")
     effort = result.get("request_policy", {}).get("reasoning_effort")
-    if model.get("request_id") and model["request_id"] != model["id"]:
-        lines.append(f"Requested model ID: `{_cell(model['request_id'])}`")
+    if model.get("configured_id") and model["configured_id"] != model["id"]:
+        lines.append(f"Configured model ID: `{_cell(model['configured_id'])}`")
     if effort:
         lines.append(f"Requested reasoning effort: `{_cell(effort)}`")
     if result.get("stop_reason"):
@@ -215,6 +218,15 @@ def report(result):
             lines.append(f"| {_cell(name)} | {_score_text(value)} |")
     totals = result.get("performance", {})
     lines.extend(["", "## Performance", "", "| Metric | Value |", "| --- | ---: |"])
+    if "agent" in result:
+        for key in ("suite_duration_seconds", "agent_turns", "tool_calls"):
+            lines.append(f"| {key} | {_number(totals.get(key))} |")
+        lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Agent turns |",
+                      "| --- | --- | --- | ---: |"])
+        for task in result["tasks"]:
+            lines.append(f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cell(task.get('reason'))} | "
+                         f"{task.get('agent_turns', 0)} |")
+        return "\n".join(lines) + "\n"
     for key in ("suite_duration_seconds", "api_duration_seconds", "sandbox_duration_seconds", "compile_duration_seconds",
                 "execution_duration_seconds", "request_count", "request_attempts", "mean_first_token_seconds",
                 "first_token_seconds_observed", "mean_first_content_seconds", "first_content_seconds_observed",

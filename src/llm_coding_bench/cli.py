@@ -220,27 +220,29 @@ def _progress(index, total, task, records):
 
 
 def _check_model(base_url, key, timeout, model):
-    """Resolve the wire ID without changing the model name used in reports."""
+    """Prefer a server ID; fall back to the configured ID only without a usable listing."""
+    problem = "/models returned no models"
     try:
         models = list_models(base_url, key, timeout)
     except APIError as exc:
         if exc.reason == "validation":
             raise
-        print(f"Warning: /models failed ({exc.reason}); using the configured model ID without verification.",
-              file=sys.stderr)
-        return model
-    if not models:
-        print("Warning: /models returned no models; using the configured model ID without verification.",
-              file=sys.stderr)
-        return model
-    if model in models:
-        return model
+        models = []
+        problem = f"/models failed ({exc.reason})"
+
     if len(models) == 1:
-        warning = f"Warning: requesting the only available model {models[0]!r}; reporting results as {model!r}."
-        print(_redact(warning, key, True), file=sys.stderr)
+        if model and model != models[0]:
+            warning = f"Warning: using the only available model {models[0]!r} instead of {model!r}."
+            print(_redact(warning, key, True), file=sys.stderr)
         return models[0]
-    available = "\n".join(models)
-    raise ValueError(f"Unknown model {model!r}. Available models:\n{available}")
+    if models and model not in models:
+        available = "\n".join(models)
+        raise ValueError(f"Select a listed ID with --model or BENCH_MODEL. Available models:\n{available}")
+    if not model:
+        raise ValueError(f"{problem}. Specify --model or BENCH_MODEL.")
+    if not models:
+        print(f"Warning: {problem}; using the configured model ID without verification.", file=sys.stderr)
+    return model
 
 
 def main(argv=None):
@@ -250,7 +252,7 @@ def main(argv=None):
     modes.add_argument("--language")
     modes.add_argument("--task")
     modes.add_argument("--list-models", action="store_true", help="List available model IDs and exit")
-    parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL for this run")
+    parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL; optional for a single listed model")
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
                         help="Override BENCH_REASONING (omit both to use the server default)")
     parser.add_argument("--label")
@@ -280,8 +282,8 @@ def main(argv=None):
         if model is None:
             model = config["BENCH_MODEL"]
         model = model.strip()
-        if not model:
-            raise ValueError("BENCH_MODEL must be set or supplied with --model")
+        if args.model is not None and not model:
+            raise ValueError("--model must not be empty")
         model.encode("utf-8")
         reasoning = args.reasoning or config["BENCH_REASONING"].strip()
         if reasoning and reasoning not in _REASONING_EFFORTS:
@@ -302,7 +304,7 @@ def main(argv=None):
         tasks = select_tasks(manifest, all_tasks, mode, args.language, args.task)
         request_model = _check_model(base_url, key, discovery_timeout, model)
         label = _redact(args.label, key, True)
-        safe_model = _redact(model, key, True)
+        safe_model = _redact(request_model, key, True)
         fingerprint = dataset_hash(dataset)
         started_at = datetime.now(timezone.utc).astimezone()
         output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at, reasoning)
@@ -314,7 +316,7 @@ def main(argv=None):
                   "mode": mode, "filters": {"language": args.language, "task": args.task},
                   "status": "Incomplete", "label": label,
                   "started_at": started_at.isoformat(),
-                  "model": {"id": safe_model, "request_id": _redact(request_model, key, True),
+                  "model": {"id": safe_model, "configured_id": _redact(model or None, key, True),
                             "base_url": _redact(base_url, key, True)},
                   "request_policy": {"stream": True, "stream_options": {"include_usage": True},
                                      "timeout": config["BENCH_TIMEOUT"], "connect_timeout": 10, "retries": 2},

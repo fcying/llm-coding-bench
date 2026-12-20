@@ -45,22 +45,23 @@ class SmokeTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                env = dict(os.environ, BENCH_MODEL="", BENCH_API_KEY="test-secret",
+                env = dict(os.environ, BENCH_MODEL="", BENCH_API_KEY="test-secret", BENCH_REASONING="",
                            BENCH_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1/chat/completions/")
                 cmd = [sys.executable, str(ROOT / "run.py")]
                 listed = subprocess.run([*cmd, "--list-models"], env=env, cwd=temp, capture_output=True, timeout=10)
                 self.assertEqual(listed.returncode, 0, listed.stderr)
                 self.assertEqual(listed.stdout.splitlines(), [b"org/only", b"org/other"])
-                env["BENCH_MODEL"] = "custom-name"
                 run = [*cmd, "--task", "python-review-overlay"]
-                mismatch = subprocess.run(run, env=env, cwd=temp, capture_output=True, timeout=10)
-                self.assertEqual(mismatch.returncode, 2)
-                self.assertIn(b"org/only", mismatch.stderr)
-                self.assertIn(b"org/other", mismatch.stderr)
-                self.assertNotIn(b"test-secret", mismatch.stderr)
                 directory = Path(temp) / "results"
-                self.assertFalse(directory.exists())
-                self.assertEqual(requests, [("/v1/models", "Bearer test-secret")] * 2)
+                for configured in ("", "custom-name"):
+                    env["BENCH_MODEL"] = configured
+                    mismatch = subprocess.run(run, env=env, cwd=temp, capture_output=True, timeout=10)
+                    self.assertEqual(mismatch.returncode, 2)
+                    self.assertIn(b"org/only", mismatch.stderr)
+                    self.assertIn(b"org/other", mismatch.stderr)
+                    self.assertNotIn(b"test-secret", mismatch.stderr)
+                    self.assertFalse(directory.exists())
+                self.assertEqual(requests, [("/v1/models", "Bearer test-secret")] * 3)
 
                 models.pop()
                 single = subprocess.run(run, env=env, cwd=temp, capture_output=True, timeout=10)
@@ -69,13 +70,24 @@ class SmokeTests(unittest.TestCase):
                 self.assertIn(b"custom-name", single.stderr)
                 self.assertNotIn(b"test-secret", single.stderr)
                 self.assertEqual(requests[-1], ("/v1/chat/completions", "org/only"))
-                path = next(directory.glob("custom-name_python-review-overlay_*.json"))
+                path = next(directory.glob("org-only_python-review-overlay_*.json"))
                 result = json.loads(path.read_text(encoding="utf-8"))
-                self.assertEqual(result["model"]["id"], "custom-name")
-                self.assertEqual(result["model"]["request_id"], "org/only")
+                self.assertEqual(result["model"]["id"], "org/only")
+                self.assertNotIn("request_id", result["model"])
+                self.assertEqual(result["model"]["configured_id"], "custom-name")
                 report = path.with_suffix(".md").read_text(encoding="utf-8")
-                self.assertIn("Model: `custom-name`", report)
-                self.assertIn("Requested model ID: `org/only`", report)
+                self.assertIn("Model: `org/only`", report)
+                self.assertIn("Configured model ID: `custom-name`", report)
+
+                del env["BENCH_MODEL"]
+                auto = subprocess.run([*run, "--label", "Q4_K_M"], env=env, cwd=temp, capture_output=True, timeout=10)
+                self.assertEqual(auto.returncode, 0, auto.stderr)
+                self.assertEqual(requests[-1], ("/v1/chat/completions", "org/only"))
+                path = next(directory.glob("org-only_python-review-overlay_Q4_K_M_*.json"))
+                result = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(result["model"]["id"], "org/only")
+                self.assertIsNone(result["model"]["configured_id"])
+                self.assertNotIn("Configured model ID:", path.with_suffix(".md").read_text(encoding="utf-8"))
             finally:
                 server.shutdown()
                 thread.join()
@@ -111,18 +123,25 @@ class SmokeTests(unittest.TestCase):
                 env = dict(os.environ, BENCH_MODEL="configured", BENCH_API_KEY="", BENCH_REASONING="",
                            BENCH_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
                 cmd = [sys.executable, str(ROOT / "run.py")]
-                for response in ((403, b'denied'), (503, b'offline'), (200, b'{"models":[]}'), (200, b'{"data":[]}')):
+                for response in ((403, b'denied'), (503, b'offline'), (200, b'{"models":[]}'),
+                                 (200, b'{"data":[]}'), (200, b'{"data":[{"id":""}]}')):
                     with self.subTest(response=response):
                         server.discovery = response
                         completions.clear()
                         listed = subprocess.run([*cmd, "--list-models"], cwd=temp, env=env, capture_output=True, timeout=10)
                         self.assertEqual(listed.returncode, 2)
+                        missing = subprocess.run(cmd, cwd=temp, env=dict(env, BENCH_MODEL=""), capture_output=True, timeout=10)
+                        self.assertEqual(missing.returncode, 2)
+                        self.assertIn(b"BENCH_MODEL", missing.stderr)
                         self.assertFalse(completions)
                         run = subprocess.run([*cmd, "--task", "python-review-overlay"], cwd=temp, env=env,
                                              capture_output=True, timeout=10)
                         self.assertEqual(run.returncode, 0, run.stderr)
                         self.assertIn(b"Warning: /models", run.stderr)
                         self.assertEqual(completions, ["configured"])
+                        path = next(Path(temp, "results").glob("configured_python-review-overlay_*.json"))
+                        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["model"]["id"], "configured")
+                        path.unlink()
             finally:
                 server.shutdown()
                 thread.join()
@@ -203,8 +222,8 @@ class SmokeTests(unittest.TestCase):
                     self.assertIn(f"Started at: `{result['started_at']}`", report)
                     self.assertEqual(result["mode"], "python-review-overlay")
                     self.assertEqual(result["model"]["id"], "org/model:Q4")
-                    self.assertEqual(result["model"]["request_id"], "org/model:Q4")
-                    self.assertNotIn("Requested model ID:", report)
+                    self.assertEqual(result["model"]["configured_id"], "org/model:Q4")
+                    self.assertNotIn("Configured model ID:", report)
                     self.assertEqual(result["status"], "Complete")
                     self.assertEqual(result["filters"], {"language": None, "task": "python-review-overlay"})
                     self.assertEqual(len(result["tasks"]), 1)
