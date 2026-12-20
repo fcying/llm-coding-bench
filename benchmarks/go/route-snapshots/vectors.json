@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "SHOW a\nHEAD a q\nSHOW a\nDROP a\nADD a x\nADD a x\nADD a y\nSHOW a\nLOAD a\nHEAD a z\nSHOW a\nDROP a\nSHOW a\n",
+      "expected": "-\n-\nxxy\nzxy\n-\n"
+    },
+    {
+      "input": "ADD a x\nADD a y\nSAVE a\nHEAD a z\nSHOW a\nSAVE b\nLOAD a\nSHOW a\nHEAD a k\nLOAD b\nSHOW a\nLOAD a\nSHOW a\n",
+      "expected": "zy\nxy\nzy\nxy\n"
+    },
+    {
+      "input": "ADD a j\nADD b h\nSAVE s\nDROP b\nLOAD s\nDROP a\nADD b p\nADD c c\nSHOW b\nLOAD s\nSHOW a\nSHOW b\nSHOW c\n",
+      "expected": "hp\nj\nh\n-\n"
+    },
+    {
+      "input": "SAVE e\nADD y r\nLOAD z\nSHOW y\nSAVE s\nADD y u\nSAVE s\nLOAD e\nSHOW y\nLOAD s\nSHOW y\nLOAD e\nSAVE s\nADD x q\nLOAD s\nSHOW x\n",
+      "expected": "r\n-\nru\n-\n"
+    }
+  ]
+}

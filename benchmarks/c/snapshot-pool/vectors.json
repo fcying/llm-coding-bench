@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "FREE\nNEW 0\nREAD 0\nWRITE 0 1 ABCD\nCLONE 0 1\nWRITE 1 2 XY\nREAD 1\nREAD 0\nFREE\nDROP 0\nFREE\nDROP 1\nFREE\n",
+      "expected": "4\nOK\n000000\nOK\nOK\nOK\n0AXYD0\n0ABCD0\n0\nOK\n2\nOK\n4\n"
+    },
+    {
+      "input": "NEW 0\nWRITE 0 0 ABCDEF\nCLONE 0 1\nCLONE 0 2\nWRITE 2 0 Z\nFREE\nWRITE 1 2 XY\nFREE\nREAD 1\nREAD 0\nNEW 3\nFREE\nREAD 3\nWRITE 1 2 X\nFREE\nREAD 2\nREAD 1\nWRITE 0 2 MN\nREAD 0\nWRITE 0 0 P\nREAD 1\n",
+      "expected": "OK\nOK\nOK\nOK\nOK\n1\nFULL\n1\nABCDEF\nABCDEF\nFULL\n1\nMISSING\nOK\n0\nZBCDEF\nABXDEF\nFULL\nABCDEF\nOK\nABXDEF\n"
+    },
+    {
+      "input": "NEW 2\nCLONE 2 1\nNEW 0\nWRITE 2 1 00000\nFREE\nWRITE 2 0 A\nDROP 0\nWRITE 2 0 000ABC\nFREE\nREAD 1\nWRITE 1 3 ABC\nFREE\nWRITE 2 2 Z\nREAD 1\nREAD 2\nFREE\n",
+      "expected": "OK\nOK\nOK\nOK\n0\nFULL\nOK\nOK\n1\n000000\nOK\n1\nOK\n000ABC\n00ZABC\n0\n"
+    },
+    {
+      "input": "NEW 0\nNEW 1\nWRITE 1 5 X\nCLONE 1 0\nFREE\nREAD 0\nCLONE 1 1\nCLONE 0 1\nWRITE 1 3 ABC\nCLONE 1 0\nFREE\nDROP 1\nWRITE 0 0 N\nREAD 0\nFREE\nDROP 0\nFREE\n",
+      "expected": "OK\nOK\nOK\nOK\n2\n00000X\nOK\nOK\nOK\nOK\n2\nOK\nOK\nN00ABC\n2\nOK\n4\n"
+    },
+    {
+      "input": "DROP 3\nWRITE 3 9 AA\nNEW 3\nNEW 3\nWRITE 3 5 AB\nWRITE 3 6 A\nCLONE 0 3\nREAD 3\nWRITE 3 0 UVWXYZ\nDROP 3\nDROP 3\nNEW 1\nREAD 1\nFREE\n",
+      "expected": "OK\nMISSING\nOK\nBUSY\nRANGE\nRANGE\nMISSING\n000000\nOK\nOK\nOK\nOK\n000000\n2\n"
+    },
+    {
+      "input": "NEW 0\nNEW 1\nNEW 0\nCLONE 0 2\nCLONE 1 3\nFREE\n",
+      "expected": "OK\nOK\nBUSY\nOK\nOK\n0\n"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "UP\nDOWN\nUP SKIP\nDOWN UP DOWN\nDOWN UP\nUP DOWN\n",
+      "expected": "READY\nBLOCKED\nREADY\nBLOCKED\nBLOCKED\nBLOCKED\n"
+    },
+    {
+      "input": "\n \t \nSKIP SKIP\n\t SKIP\tUP  \n                                                                                                                                                                                                                                                              UP\n",
+      "expected": "UNKNOWN\nUNKNOWN\nUNKNOWN\nREADY\nREADY\n"
+    },
+    {
+      "input": "down\nUP!\nDOWN ?\nup DOWN\nSKIP,UP\nUP\tbad UP\n",
+      "expected": "INVALID\nINVALID\nINVALID\nINVALID\nINVALID\nINVALID\n"
+    }
+  ]
+}

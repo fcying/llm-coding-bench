@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(os.environ.get("LCB_DOCKER_INTEGRATION") == "1", "Docker integration is opt-in")
 class DockerCliIntegrationTests(unittest.TestCase):
     def test_reference_answer_through_api_cli_docker_and_result(self):
-        source = (ROOT / "benchmarks/python_clamp/reference.py").read_text()
+        source = (ROOT / "benchmarks/python/log-level/reference.py").read_text(encoding="utf-8")
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -46,15 +46,15 @@ class DockerCliIntegrationTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update({"BENCH_MODEL": "fixture-not-a-model", "BENCH_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
                             "BENCH_API_KEY": ""})
-                command = [sys.executable, str(ROOT / "run.py"), "--task", "python-clamp-sum"]
+                command = [sys.executable, str(ROOT / "run.py"), "--task", "python-log-level"]
                 completed = subprocess.run(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
                 self.assertEqual(completed.returncode, 0, (completed.stdout, completed.stderr))
                 files = list((Path(temp) / "results").glob("*.json"))
                 self.assertEqual(len(files), 1)
                 result = json.loads(files[0].read_text())
-                self.assertEqual(result["mode"], "python-clamp-sum")
+                self.assertEqual(result["mode"], "python-log-level")
                 self.assertEqual(result["status"], "Complete")
-                self.assertEqual(result["filters"], {"language": None, "task": "python-clamp-sum"})
+                self.assertEqual(result["filters"], {"language": None, "task": "python-log-level"})
                 self.assertEqual(len(result["tasks"]), 1)
                 task = result["tasks"][0]
                 self.assertEqual(task["status"], "Passed")

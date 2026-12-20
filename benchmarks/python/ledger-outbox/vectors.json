@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "[]\n[[\"post\",\"one\",\"a\",1],[\"commit\"],[\"abort\"],[\"balance\",\"a\"],[\"begin\"],[\"post\",\"one\",\"a\",1],[\"balance\",\"a\"],[\"post\",\"one\",\"a\",1],[\"commit\"],[\"begin\"],[\"post\",\"two\",\"a\",-1],[\"post\",\"two\",\"a\",-1],[\"commit\"],[\"balance\",\"a\"],[\"begin\"],[\"post\",\"three\",\"b\",8],[\"balance\",\"b\"]]\n",
+      "expected": "[[],[]]\n[[\"outside\",\"outside\",\"outside\",0,\"ok\",\"ok\",1,\"repeat\",\"ok\",\"ok\",\"ok\",\"repeat\",\"ok\",0,\"ok\",\"ok\",8],[[\"a\",0,1],[\"a\",1,0]]]\n"
+    },
+    {
+      "input": "[[\"begin\"],[\"post\",\"i\",\"x\",9],[\"begin\"],[\"post\",\"j\",\"x\",-5],[\"post\",\"k\",\"x\",-6],[\"balance\",\"x\"],[\"begin\"],[\"post\",\"i\",\"x\",9],[\"commit\"],[\"balance\",\"x\"],[\"post\",\"j\",\"y\",7],[\"commit\"],[\"balance\",\"y\"]]\n[[\"begin\"],[\"begin\"],[\"post\",\"i\",\"z\",4],[\"commit\"],[\"balance\",\"z\"],[\"abort\"],[\"balance\",\"z\"],[\"begin\"],[\"post\",\"i\",\"z\",5],[\"commit\"]]\n",
+      "expected": "[[\"ok\",\"ok\",\"ok\",\"ok\",\"overdrawn\",4,\"blocked\",\"blocked\",\"rolled\",9,\"ok\",\"ok\",7],[[\"x\",0,9],[\"y\",0,7]]]\n[[\"ok\",\"ok\",\"ok\",\"ok\",4,\"rolled\",0,\"ok\",\"ok\",\"ok\"],[[\"z\",0,5]]]\n"
+    },
+    {
+      "input": "[[\"begin\"],[\"post\",\"q\",\"z\",7],[\"begin\"],[\"post\",\"v\",\"a\",9],[\"abort\"],[\"post\",\"r\",\"b\",1],[\"begin\"],[\"post\",\"s\",\"a\",5],[\"begin\"],[\"post\",\"t\",\"z\",-3],[\"post\",\"u\",\"c\",6],[\"commit\"],[\"commit\"],[\"post\",\"w\",\"b\",3],[\"commit\"]]\n",
+      "expected": "[[\"ok\",\"ok\",\"ok\",\"ok\",\"rolled\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\"],[[\"z\",0,4],[\"b\",0,4],[\"a\",0,5],[\"c\",0,6]]]\n"
+    },
+    {
+      "input": "[[\"begin\"],[\"post\",\"p\",\"a\",5],[\"post\",\"q\",\"a\",-5],[\"post\",\"r\",\"b\",7],[\"commit\"],[\"begin\"],[\"post\",\"p\",\"a\",5],[\"post\",\"s\",\"b\",1],[\"post\",\"t\",\"a\",1],[\"commit\"],[\"begin\"],[\"post\",\"t\",\"b\",1],[\"post\",\"u\",\"a\",3],[\"commit\"],[\"balance\",\"a\"],[\"begin\"],[\"post\",\"q\",\"a\",-6],[\"abort\"]]\n",
+      "expected": "[[\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"repeat\",\"ok\",\"ok\",\"ok\",\"ok\",\"conflict\",\"blocked\",\"rolled\",1,\"ok\",\"conflict\",\"rolled\"],[[\"b\",0,7],[\"b\",7,8],[\"a\",0,1]]]\n"
+    },
+    {
+      "input": "[[\"begin\"],[\"post\",\"k\",\"a\",3],[\"begin\"],[\"post\",\"k\",\"a\",3],[\"post\",\"l\",\"a\",4],[\"commit\"],[\"post\",\"l\",\"a\",4],[\"post\",\"k\",\"x\",3],[\"balance\",\"a\"],[\"commit\"],[\"begin\"],[\"post\",\"l\",\"x\",1],[\"post\",\"k\",\"b\",2],[\"commit\"]]\n",
+      "expected": "[[\"ok\",\"ok\",\"ok\",\"repeat\",\"ok\",\"ok\",\"repeat\",\"conflict\",7,\"rolled\",\"ok\",\"ok\",\"ok\",\"ok\"],[[\"x\",0,1],[\"b\",0,2]]]\n"
+    }
+  ]
+}

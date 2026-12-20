@@ -17,6 +17,8 @@ from .runner import SYSTEM_PROMPT, execute_task
 from .sandbox import SandboxError, ensure_image, run_candidate
 from .scoring import output_matches
 
+_MAX_CONSECUTIVE_API_ERRORS = 5
+
 
 def _sandbox(task, source, dataset, image_id):
     try:
@@ -139,7 +141,7 @@ def load_dataset(directory):
 
 
 def select_tasks(manifest, tasks, mode, language=None, task_id=None):
-    if mode == "smoke":
+    if mode == "smoke" and language is None and task_id is None:
         selected = manifest["suites"]["smoke"]
         indexed = {task["id"]: task for task in tasks}
         if len(selected) != len(set(selected)) or any(item not in indexed for item in selected):
@@ -302,14 +304,25 @@ def main(argv=None):
             write_text(markdown, report(safe))
 
         save()
+        consecutive_api_errors = 0
         try:
             for task in tasks:
                 display_id = _redact(task["id"], key, True)
                 print(f"[{len(records) + 1}/{len(tasks)}] {display_id} running", flush=True)
                 record = execute_task(task, connection, sandbox_runner)
                 records.append(record)
+                # A multi-turn task can receive valid replies before its final request fails.
+                if record["status"] != "API Error" or record.get("responses"):
+                    consecutive_api_errors = 0
+                if record["status"] == "API Error":
+                    consecutive_api_errors += 1
+                if consecutive_api_errors == _MAX_CONSECUTIVE_API_ERRORS:
+                    result["stop_reason"] = f"{consecutive_api_errors} consecutive API request failures"
                 save()
                 _progress(len(records), len(tasks), _redact(record, key), records)
+                if "stop_reason" in result:
+                    print(f"Stopped: {result['stop_reason']}. Results saved to {output}.", file=sys.stderr)
+                    break
         except KeyboardInterrupt:
             save()
             print("Interrupted; completed tasks were saved.", file=sys.stderr)

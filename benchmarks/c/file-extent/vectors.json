@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "R 20 5 4\nW 20 12 8\nR 20 -5 8\nW 20 -5 8\nW 20 -20 0\nR 20 -21 0\nW 20 21 0\n",
+      "expected": "OK 5 4\nOK 12 8\nOK 15 5\nRANGE\nOK 0 0\nRANGE\nRANGE\n"
+    },
+    {
+      "input": "R 0 0 3\nW 0 0 0\nW 0 0 1\nR 0 -1 0\nR 12 12 1\nW 12 12 0\nW 12 12 1\nR 12 13 0\n",
+      "expected": "OK 0 0\nOK 0 0\nRANGE\nRANGE\nOK 12 0\nOK 12 0\nRANGE\nRANGE\n"
+    },
+    {
+      "input": "W 4294967295 4294967294 2\nR 4294967295 -1 4294967295\nW 4294967295 -4294967295 4294967295\nR 2147483648 -2147483649 1\nW 4294967295 4294967295 0\nR 11 2 4294967295\n",
+      "expected": "RANGE\nOK 4294967294 1\nOK 0 4294967295\nRANGE\nOK 4294967295 0\nOK 2 9\n"
+    }
+  ]
+}

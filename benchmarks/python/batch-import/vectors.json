@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "[]\n[{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"A\",\"sku\":\"abc\",\"qty\":99},{\"id\":\"12345678\",\"sku\":\"Box\",\"qty\":2},{\"id\":\"a\",\"sku\":\"ABC\",\"qty\":1}]\n",
+      "expected": "{\"status\":[],\"totals\":{}}\n{\"status\":[\"new\",\"new\",\"new\",\"repeat\"],\"totals\":{\"ABC\":100,\"BOX\":2}}\n"
+    },
+    {
+      "input": "[{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":true},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1.0},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":0},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":100},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1}]\n[{\"id\":\"\\u00e9\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"a\",\"sku\":\"\\u00f6bc\",\"qty\":1},{\"id\":\" a\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"123456789\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"a\",\"sku\":\"AB\",\"qty\":1},{\"id\":\"a\",\"sku\":\"AB1\",\"qty\":1},{\"id\":\"a\",\"sku\":\"abc \",\"qty\":1}]\n",
+      "expected": "{\"status\":[\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"new\"],\"totals\":{\"ABC\":1}}\n{\"status\":[\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\"],\"totals\":{}}\n"
+    },
+    {
+      "input": "[{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":2},{\"id\":\"a\",\"sku\":\"Def\",\"qty\":1},{\"id\":\"a\",\"sku\":\"abc\",\"qty\":1},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":null},{\"id\":\"b\",\"sku\":\"DEF\",\"qty\":3}]\n[null,[],{\"qty\":1},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1,\"extra\":0},{\"id\":0,\"sku\":\"AbC\",\"qty\":1},{\"id\":\"a\",\"sku\":[],\"qty\":1},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":\"1\"},{\"id\":\"a\",\"sku\":\"AbC\",\"qty\":1}]\n",
+      "expected": "{\"status\":[\"new\",\"conflict\",\"conflict\",\"repeat\",\"invalid\",\"new\"],\"totals\":{\"ABC\":1,\"DEF\":3}}\n{\"status\":[\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"invalid\",\"new\"],\"totals\":{\"ABC\":1}}\n"
+    }
+  ]
+}

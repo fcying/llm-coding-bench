@@ -1,61 +1,22 @@
 {
-  "version": "3.0.0",
+  "version": "4.0.0",
   "includes": [
-    "phase3_go/tasks.json",
-    "phase3_c/tasks.json",
-    "phase3_python/tasks.json",
-    "phase3_bash/tasks.json",
-    "phase3_typescript/tasks.json",
-    "phase3_tools/tasks.json"
+    "go/tasks.json",
+    "c/tasks.json",
+    "python/tasks.json",
+    "bash/tasks.json",
+    "typescript/tasks.json",
+    "tools/tasks.json"
   ],
   "suites": {
-    "smoke": ["go-reverse-words", "c-count-digits", "python-clamp-sum", "bash-exact-dispatch", "typescript-review-discount", "tool-inventory-shipping"],
-    "quick": ["go-reverse-words", "c-count-digits", "python-clamp-sum", "bash-exact-dispatch", "typescript-review-discount", "tool-inventory-shipping", "go-event-ledger", "c-parse-bounded-uint", "python-event-window-bug", "bash-decimal-normalize", "typescript-inventory-ledger", "tool-p3-balances-parallel", "tool-p3-expired-alias"]
+    "smoke": [
+      "go-health-gate",
+      "c-port-field",
+      "python-log-level",
+      "bash-flag-split",
+      "typescript-event-tag",
+      "tool-parcel-status"
+    ]
   },
-  "tasks": [
-    {
-      "id": "go-reverse-words", "version": "1.0.0", "language": "Go", "category": "code_generation", "difficulty": "easy", "kind": "coding",
-      "prompt": "Write a complete Go program. Read standard input as zero or more LF-terminated lines, each containing at most 4096 ASCII bytes before LF. Each line contains only ASCII letters and spaces. For each line, treat one or more spaces as word separators, reverse the order of the words, and write them separated by one space followed by LF. A line with no words produces only LF. Write nothing else to stdout. Return the complete source file as plain text, with no Markdown fences. The program must use only the Go standard library.",
-      "source_file": "main.go", "compile": ["go", "build", "-o", "{artifact}", "{source}"], "run": ["{artifact}"], "reference": "benchmarks/go_reverse/reference.go", "mutant": "benchmarks/go_reverse/mutant.go", "vectors": "benchmarks/go_reverse/vectors.json", "limits": {"time_seconds": 10, "memory_mb": 512, "output_bytes": 65536}
-    },
-    {
-      "id": "c-count-digits", "version": "1.0.0", "language": "C", "category": "code_generation", "difficulty": "easy", "kind": "coding",
-      "prompt": "Write a complete C11 program using only the C standard library. Read zero or more LF-terminated ASCII lines from stdin, each with at most 4096 bytes before LF and no NUL bytes. For each line print the number of ASCII digits '0' through '9' it contains, in decimal followed by LF. Do not print anything else to stdout. Return the complete source file as plain text without Markdown fences.",
-      "source_file": "main.c", "compile": ["cc", "-std=c11", "-O2", "-o", "{artifact}", "{source}"], "run": ["{artifact}"], "reference": "benchmarks/c_digits/reference.c", "mutant": "benchmarks/c_digits/mutant.c", "vectors": "benchmarks/c_digits/vectors.json", "limits": {"time_seconds": 10, "memory_mb": 256, "output_bytes": 65536}
-    },
-    {
-      "id": "python-clamp-sum", "version": "1.0.0", "language": "Python", "category": "bugfix", "difficulty": "easy", "kind": "coding",
-      "prompt": "Fix this Python 3 program. It should read zero or more LF-terminated lines, each containing exactly two base-10 integers separated by a comma. Each integer is between -1000 and 1000 inclusive. For each line print their sum clamped to the inclusive range 0 through 100, as a decimal integer followed by LF; print nothing else to stdout. The current program misses a boundary:\n\nimport sys\nfor line in sys.stdin:\n    a, b = map(int, line.split(','))\n    print(min(100, a + b))\n\nReturn the entire corrected source file as plain text without Markdown fences. Use only the Python standard library.",
-      "source_file": "main.py", "compile": null, "run": ["python3", "{source}"], "reference": "benchmarks/python_clamp/reference.py", "mutant": "benchmarks/python_clamp/mutant.py", "vectors": "benchmarks/python_clamp/vectors.json", "limits": {"time_seconds": 10, "memory_mb": 256, "output_bytes": 65536}
-    },
-    {
-      "id": "bash-exact-dispatch", "version": "1.0.0", "language": "Bash", "category": "instruction_following", "difficulty": "easy", "kind": "coding",
-      "prompt": "Write a complete Bash program. Read zero or more LF-terminated ASCII lines from stdin; lines have at most 4096 bytes before LF and contain no NUL bytes. For each line, output RUN followed by LF if and only if the entire line is exactly GO, matching case and preserving whitespace. Otherwise output WAIT followed by LF. No other stdout is allowed. Return only the complete source file as plain text, without Markdown fences.",
-      "source_file": "main.sh", "compile": null, "run": ["bash", "{source}"], "reference": "benchmarks/bash_dispatch/reference.sh", "mutant": "benchmarks/bash_dispatch/mutant.sh", "vectors": "benchmarks/bash_dispatch/vectors.json", "limits": {"time_seconds": 10, "memory_mb": 256, "output_bytes": 65536}
-    },
-    {
-      "id": "typescript-review-discount", "version": "1.0.0", "language": "TypeScript", "category": "review", "difficulty": "medium", "kind": "review",
-      "prompt": "Review the following TypeScript function against its contract. price and percent are finite numbers, price is nonnegative, and percent is in the inclusive range 0 to 100. It must return the discounted price rounded to two decimal places. Select every candidate that describes a real contract violation, and no others. Return exactly one JSON object of the form {\"selected_ids\":[\"ID\"]}; the array may be empty and its order does not matter. Do not include prose or other keys.\n\nfunction discount(price: number, percent: number): number {\n  return Math.round(price * (1 - percent / 100));\n}\n\nCandidates:\nA: It rounds to whole currency units rather than two decimal places.\nB: It increases the price for every positive discount.\nC: A 100 percent discount returns the original price.\nD: It requires network access.",
-      "review": {"candidates": [{"id": "A", "description": "Rounds to whole units rather than two decimal places"}, {"id": "B", "description": "Increases price for every positive discount"}, {"id": "C", "description": "Returns original price for a 100 percent discount"}, {"id": "D", "description": "Requires network access"}], "answer_ids": ["A"], "scoring": {"method": "exact_set", "reject_duplicates": true, "reject_extra_keys": true}},
-      "limits": {"output_bytes": 4096}
-    },
-    {
-      "id": "tool-inventory-shipping", "version": "1.0.0", "language": "JSON", "category": "tool_use", "difficulty": "medium", "kind": "tool",
-      "prompt": "Use the provided tools to determine whether SKU MUG-7 is in stock and then obtain the shipping cost in cents for its weight to US. Call get_inventory first, then call quote_shipping using the returned weight_grams and country US. After receiving both tool results, finish with exactly one JSON object containing only sku, in_stock, and shipping_cents. Do not guess tool results, call other tools, or include prose. At most two tool calls are permitted.",
-      "tool": {
-        "schemas": [
-          {"type": "function", "function": {"name": "get_inventory", "description": "Look up a product by SKU.", "parameters": {"type": "object", "properties": {"sku": {"type": "string"}}, "required": ["sku"], "additionalProperties": false}}},
-          {"type": "function", "function": {"name": "quote_shipping", "description": "Quote shipping for a weight and destination country.", "parameters": {"type": "object", "properties": {"weight_grams": {"type": "integer"}, "country": {"type": "string"}}, "required": ["weight_grams", "country"], "additionalProperties": false}}}
-        ],
-        "fixtures": [
-          {"name": "get_inventory", "arguments": {"sku": "MUG-7"}, "result": {"sku": "MUG-7", "in_stock": true, "weight_grams": 350}},
-          {"name": "quote_shipping", "arguments": {"weight_grams": 350, "country": "US"}, "result": {"shipping_cents": 475}}
-        ],
-        "expected_calls": [{"name": "get_inventory", "arguments": {"sku": "MUG-7"}}, {"name": "quote_shipping", "arguments": {"weight_grams": 350, "country": "US"}}],
-        "finish": {"sku": "MUG-7", "in_stock": true, "shipping_cents": 475},
-        "scoring": {"method": "exact_sequence_and_finish", "max_calls": 2, "unknown_call": "fail", "compare_arguments": "json_exact", "compare_finish": "json_exact"}
-      },
-      "limits": {"output_bytes": 4096}
-    }
-  ]
+  "tasks": []
 }

@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "[]\n[{\"id\":\"end\",\"needs\":[\"base\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"base\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"tmp\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"}]\n",
+      "expected": "{\"waves\":[],\"blocked\":[],\"retained\":[],\"cleanup\":[]}\n{\"waves\":[[[\"base\",true],[\"tmp\",true]],[[\"end\",true]]],\"blocked\":[],\"retained\":[\"end\",\"base\"],\"cleanup\":[[\"tmp\",true]]}\n"
+    },
+    {
+      "input": "[{\"id\":\"api\",\"needs\":[\"lib\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"tool\",\"needs\":[\"core\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"core\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"lib\",\"needs\":[\"core\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"old\",\"needs\":[\"tool\",\"lib\"],\"keep\":true,\"install\":\"throw\",\"undo\":\"ok\"},{\"id\":\"test\",\"needs\":[\"tool\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"throw\"}]\n",
+      "expected": "{\"waves\":[[[\"core\",true]],[[\"tool\",true],[\"lib\",true]],[[\"api\",true],[\"old\",false],[\"test\",true]]],\"blocked\":[],\"retained\":[\"api\",\"core\",\"lib\"],\"cleanup\":[[\"test\",false],[\"tool\",true]]}\n"
+    },
+    {
+      "input": "[{\"id\":\"A\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"B\",\"needs\":[],\"keep\":true,\"install\":\"throw\",\"undo\":\"ok\"},{\"id\":\"C\",\"needs\":[\"A\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"D\",\"needs\":[],\"keep\":false,\"install\":\"reject\",\"undo\":\"ok\"},{\"id\":\"E\",\"needs\":[\"A\",\"B\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"F\",\"needs\":[\"C\"],\"keep\":false,\"install\":\"reject\",\"undo\":\"ok\"},{\"id\":\"G\",\"needs\":[\"F\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"}]\n",
+      "expected": "{\"waves\":[[[\"A\",true],[\"B\",false],[\"D\",false]],[[\"C\",true]],[[\"F\",false]]],\"blocked\":[\"E\",\"G\"],\"retained\":[\"A\",\"C\"],\"cleanup\":[]}\n"
+    },
+    {
+      "input": "[{\"id\":\"side\",\"needs\":[\"first\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"reject\"},{\"id\":\"first\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"throw\"},{\"id\":\"second\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"self\",\"needs\":[\"self\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"loop\",\"needs\":[\"self\",\"pair\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"pair\",\"needs\":[\"loop\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"later\",\"needs\":[\"second\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"tail\",\"needs\":[\"side\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"throw\"}]\n[{\"id\":\"a\",\"needs\":[\"b\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"b\",\"needs\":[\"a\"],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"}]\n",
+      "expected": "{\"waves\":[[[\"first\",true],[\"second\",true]],[[\"side\",true],[\"later\",true]],[[\"tail\",true]]],\"blocked\":[\"self\",\"loop\",\"pair\"],\"retained\":[],\"cleanup\":[[\"tail\",false],[\"later\",true],[\"side\",false],[\"second\",true],[\"first\",false]]}\n{\"waves\":[],\"blocked\":[\"a\",\"b\"],\"retained\":[],\"cleanup\":[]}\n"
+    },
+    {
+      "input": "[{\"id\":\"base\",\"needs\":[],\"keep\":false,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"web\",\"needs\":[\"base\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"},{\"id\":\"sync\",\"needs\":[\"web\",\"base\"],\"keep\":true,\"install\":\"ok\",\"undo\":\"ok\"}]\n",
+      "expected": "{\"waves\":[[[\"base\",true]],[[\"web\",true]],[[\"sync\",true]]],\"blocked\":[],\"retained\":[\"base\",\"web\",\"sync\"],\"cleanup\":[]}\n"
+    }
+  ]
+}

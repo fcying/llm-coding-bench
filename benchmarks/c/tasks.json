@@ -1,0 +1,592 @@
+[
+  {
+    "id": "c-port-field",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "code_generation",
+    "difficulty": "easy",
+    "kind": "coding",
+    "prompt": "Write a complete C11 program. Validate a port field on each of 0 to 64 LF-terminated lines of printable ASCII (space through ~), at most 128 characters before LF. A valid field consists entirely of one or more decimal digits, with value 1 through 65535 inclusive. Leading zeros are allowed. For each line print the value in decimal without leading zeros, or INVALID for an invalid field. Do not trim whitespace.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "design": {
+      "skills": "Strict decimal parsing and range checking.",
+      "rationale": "One independent bounded field per record, with no recovery state between lines.",
+      "risk": "Large inputs can fool wrapping accumulators; include both a wrap to a small port and a long valid zero prefix."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/port-field/reference.c",
+    "vectors": "benchmarks/c/port-field/vectors.json",
+    "mutations": [
+      {
+        "description": "Reject the largest valid port.",
+        "find": "value > 65535",
+        "replace": "value >= 65535",
+        "case": 1
+      },
+      {
+        "description": "Accept the numeric prefix before a malformed suffix.",
+        "find": "if (s[i] < '0' || s[i] > '9') {\n                valid = 0;",
+        "replace": "if (s[i] < '0' || s[i] > '9') {",
+        "case": 2
+      },
+      {
+        "description": "Accumulate in a wrapping 16-bit field before validation.",
+        "find": "value = value * 10 + (s[i] - '0');",
+        "replace": "value = (value * 10 + (s[i] - '0')) % 65536UL;",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-delta-page",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "code_generation",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Write a complete C11 program. Decode independent telemetry pages. Each of 0 to 64 LF-terminated lines holds 0 to 256 printable ASCII characters (space through ~) before LF. A page must consist solely of pairs of hex digits (either case), one pair per byte. All multi-byte fields are big-endian.\n\nThe first byte is the total sample count N (1..16), followed by the first sample as an unsigned 32-bit value. Decode further samples using these one-byte opcodes (in hex), updating the previous sample after each append:\n01: read a signed 16-bit two's-complement delta, add it to the previous sample and append the result. Any result outside 0..4294967295 invalidates the page; do not wrap.\n02: read an unsigned byte K (1..255), then append K additional copies of the previous sample.\n03: read and append an absolute unsigned 32-bit sample.\n\nRequire exactly N samples and exact exhaustion of the page. Reject unknown opcodes, bad fields, truncation, run overshoot and extra bytes. For each valid page print all samples in unsigned decimal without leading zeros separated by single spaces on one line. For any invalid line print only BAD, never a partial result.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "design": {
+      "skills": "Binary record decoding, signed deltas and bounds on both input and expansion.",
+      "rationale": "The cursor and sample count advance independently, with absolute restarts and late errors after a valid prefix.",
+      "risk": "Unsigned conversion can mask negative results. Tests hit both rails, extreme deltas and runs that just fill or exceed the page."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/delta-page/reference.c",
+    "vectors": "benchmarks/c/delta-page/vectors.json",
+    "mutations": [
+      {
+        "description": "Interpret signed deltas as nonnegative offsets.",
+        "find": "long d = data[pos] * 256L + data[pos+1];\n            if (d >= 32768L) d -= 65536L;",
+        "replace": "long d = data[pos] * 256L + data[pos+1];",
+        "case": 1
+      },
+      {
+        "description": "Accept trailing bytes after the declared count.",
+        "find": "return pos == n ? count : 0;",
+        "replace": "return count;",
+        "case": 3
+      },
+      {
+        "description": "Silently skip zero-length runs.",
+        "find": "k == 0 || k > count - used",
+        "replace": "k > count - used",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-escaped-link",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "code_generation",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Write a complete C11 program. Implement a serial receiver. Input is 0 to 64 LF-terminated chunks, each containing 0 to 64 bytes as consecutive two-digit hex pairs (either case, no spaces, guaranteed well formed). Treat chunks as one byte stream; a chunk boundary has no framing meaning.\n\nIgnore bytes before the first raw 7E. Thereafter each raw 7E ends the current frame and begins the next. Ignore empty frames. Within frames the only escapes are 7D 5D for 7D and 7D 5E for 7E. A raw delimiter always wins, even after 7D. Any invalid or dangling escape makes the whole frame invalid. Each decoded frame must have exactly three header bytes C S L (unsigned channel 0..3, sequence 0..255, payload length 0..8) and exactly L payload bytes. For each invalid frame print BAD once and resume at its delimiter. At EOF any nonempty unterminated frame yields a single BAD even if otherwise valid.\n\nEach channel independently remembers its last accepted data frame, initially none. Process only valid, terminated frames as follows, in order:\n- L=0 resets that channel unconditionally (forget its data; ignore S), printing RESET C.\n- With no remembered frame or S equal to the remembered sequence plus one modulo 256, accept and remember the data and print DATA C S HEX.\n- An exact retransmission of the remembered frame (including payload) prints DUP C. Any other data prints GAP C. Neither updates state, nor does BAD.\n\nPrint one line per event, using single spaces, canonical decimal for C and S and uppercase two-digit hex bytes concatenated without separators for HEX.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "design": {
+      "skills": "Incremental unescaping, bounded reassembly, validation and per-channel replay state.",
+      "rationale": "Delimiter recovery, chunk splits and retransmissions interact. Invalid or out-of-order frames must not change the next decision.",
+      "risk": "Split the escape itself and retry after a gap, a bad length and a reset. Compare same-sequence payloads including embedded zeros and length changes."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/escaped-link/reference.c",
+    "vectors": "benchmarks/c/escaped-link/vectors.json",
+    "mutations": [
+      {
+        "description": "Ignore payload differences when deduplicating a sequence.",
+        "find": "seq == prev->seq && size == prev->size &&\n        memcmp(prev->payload, p + 3, size) == 0",
+        "replace": "seq == prev->seq",
+        "case": 2
+      },
+      {
+        "description": "Keep an unbounded next-sequence value across wraparound.",
+        "find": "(prev->seq + 1) % 256",
+        "replace": "prev->seq + 1",
+        "case": 1
+      },
+      {
+        "description": "Forget a dangling escape when the delimiter arrives.",
+        "find": "if (bad || escape) puts(\"BAD\");",
+        "replace": "if (bad) puts(\"BAD\");",
+        "case": 4
+      },
+      {
+        "description": "Clear the state of every channel on a control frame.",
+        "find": "prev->size = 0;",
+        "replace": "memset(last, 0, sizeof last);",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-file-extent",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "bugfix",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Fix this defective C11 program, preserving all specified behavior. Resolve independent I/O requests against fixed-size files. Input is 0 to 128 well-formed LF-terminated lines of the form MODE SIZE OFFSET COUNT, separated by single spaces. MODE is R (read) or W (write); SIZE and COUNT are decimal integers in 0..4294967295, OFFSET in -4294967295..4294967295. Numbers use no leading zeros or plus sign and zero is written 0.\n\nA nonnegative offset is measured from the beginning. A negative offset is added to SIZE. The resulting start must be in [0,SIZE], even for a zero count. Reads clip their count to the bytes remaining. Writes must fit completely; no file grows. At EOF a read succeeds with zero bytes; so does a zero-byte write. For an invalid start or a write that does not fit, print RANGE. Otherwise print OK START ACTUAL, with the resolved start and actual byte count in canonical decimal, single spaces. Treat all arithmetic mathematically without wrapping.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n\nstatic void resolve(char mode, long long size, long long offset, long long count) {\n    long long start = offset < 0 ? size + offset : offset;\n    if (start < 0 || start >= size) {\n        puts(\"RANGE\");\n        return;\n    }\n    long long end = (start + count) % 4294967296LL;\n    if (end > size) {\n        if (mode == 'W') {\n            puts(\"RANGE\");\n            return;\n        }\n        count = size - start;\n    }\n    printf(\"OK %lld %lld\\n\", start, count);\n}\n\nint main(void) {\n    char mode;\n    long long size, offset, count;\n    while (scanf(\" %c%lld%lld%lld\", &mode, &size, &offset, &count) == 4)\n        resolve(mode, size, offset, count);\n    return 0;\n}\n",
+    "design": {
+      "skills": "Signed relative offsets, range validation, read clipping and all-or-nothing writes.",
+      "rationale": "The same span can be legal for one mode but not the other; endpoint and large-value behavior must both be repaired.",
+      "risk": "Small files mask a 32-bit end offset wrap. Large cases use only symbolic sizes, never actual file allocation."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/file-extent/reference.c",
+    "vectors": "benchmarks/c/file-extent/vectors.json",
+    "mutations": [
+      {
+        "description": "Disallow the EOF position even for a zero transfer.",
+        "find": "start > size",
+        "replace": "start >= size",
+        "case": 2
+      },
+      {
+        "description": "Check the request end after reducing it to 32 bits.",
+        "find": "count > available",
+        "replace": "(start + count) % 4294967296LL > size",
+        "case": 3
+      },
+      {
+        "description": "Silently shorten oversized writes.",
+        "find": "if (mode == 'W')",
+        "replace": "if (mode == 'W' && available == 0)",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-held-fifo",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "bugfix",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Fix this defective C11 program, preserving all specified behavior. Repair a byte FIFO with speculative reads. It starts empty and holds at most 8 letters total, ordered as a held prefix then a ready suffix. Each of 0 to 128 LF-terminated lines is one command below. Arguments follow a single space; W contains 1..9 uppercase ASCII letters and N is a digit 1..9. Syntax is guaranteed.\n\nPUT W: append all of W at the ready end if there is room. Held bytes still occupy space.\nTAKE N: move the first N ready bytes to the end of the held prefix and print just those N letters in order. Multiple takes may be outstanding.\nACK N: permanently remove the first N held bytes, freeing their space. This may cross take boundaries.\nCANCEL: make all remaining held bytes ready again ahead of the existing ready bytes, preserving FIFO order. Always succeeds.\nSTATE: print HELD READY FREE using single spaces. Represent each region by its letters in order, or - if empty, and free capacity by a decimal digit. Do not modify state.\n\nPUT, ACK and CANCEL print OK on success. PUT without space for the whole word, TAKE without enough ready bytes or ACK without enough held bytes prints NO with no state change.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\n#define CAP 8\nstatic char slots[CAP];\nstatic int head, held, ready;\n\nstatic int index_at(int offset) {\n    return (head + offset) % CAP;\n}\n\nstatic void show(int offset, int count) {\n    if (!count) putchar('-');\n    for (int i = 0; i < count; ++i) putchar(slots[index_at(offset + i)]);\n}\n\nint main(void) {\n    char op[7], word[10];\n    int n;\n    while (scanf(\"%6s\", op) == 1) {\n        if (!strcmp(op, \"PUT\")) {\n            if (scanf(\"%9s\", word) != 1) return 1;\n            n = (int)strlen(word);\n            if (n > CAP - ready) {\n                puts(\"NO\");\n                continue;\n            }\n            for (int i = 0; i < n; ++i)\n                slots[index_at(held + ready + i)] = word[i];\n            ready += n;\n        } else if (!strcmp(op, \"TAKE\")) {\n            if (scanf(\"%d\", &n) != 1) return 1;\n            if (n > ready) {\n                puts(\"NO\");\n                continue;\n            }\n            show(held, n);\n            putchar('\\n');\n            held += n;\n            ready -= n;\n            continue;\n        } else if (!strcmp(op, \"ACK\")) {\n            if (scanf(\"%d\", &n) != 1) return 1;\n            if (n > held) {\n                puts(\"NO\");\n                continue;\n            }\n            head = index_at(held);\n            held -= n;\n        } else if (!strcmp(op, \"CANCEL\")) {\n            ready = held;\n            held = 0;\n        } else {\n            show(0, held);\n            putchar(' ');\n            show(held, ready);\n            printf(\" %d\\n\", CAP - held - ready);\n            continue;\n        }\n        puts(\"OK\");\n    }\n    return 0;\n}\n",
+    "design": {
+      "skills": "Bounded circular storage, speculative reads, partial acknowledgement and rollback.",
+      "rationale": "Physical wrap and logical region boundaries differ. Producers can append while readers hold a prefix, including after partial release.",
+      "risk": "Repeated letters can hide order errors. Distinct runs cross the physical boundary and failed operations are followed by state probes."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/held-fifo/reference.c",
+    "vectors": "benchmarks/c/held-fifo/vectors.json",
+    "mutations": [
+      {
+        "description": "Treat held bytes as free space when admitting a producer.",
+        "find": "n > CAP - held - ready",
+        "replace": "n > CAP - ready",
+        "case": 2
+      },
+      {
+        "description": "Advance the head beyond all outstanding takes on a partial ACK.",
+        "find": "head = index_at(n);",
+        "replace": "head = index_at(held);",
+        "case": 3
+      },
+      {
+        "description": "Replace the ready region on cancellation instead of restoring its prefix.",
+        "find": "ready += held;",
+        "replace": "ready = held;",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-snapshot-pool",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "bugfix",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Fix this defective C11 program, preserving all specified behavior. Repair this in-memory snapshot store. Four handles (0..3), initially absent, share a fixed pool of four physical pages. Every live handle maps its six characters to two pages, positions 0..2 and 3..5 in order. Each page is free exactly when no handle references it. There is no deduplication by content.\n\nInput is 0 to 128 syntactically valid LF-terminated commands with single spaces. H, S, D are handle numbers. P is a digit 0..9. W consists of 1..6 characters from uppercase ASCII letters and the digit 0.\nNEW H: if present report BUSY; otherwise allocate two distinct fresh pages initialized to the six characters 000000.\nCLONE S D: if S is absent report MISSING; otherwise replace D (present or absent) with a shared snapshot of S, releasing any previous mappings of D. A live self-clone succeeds and does nothing.\nDROP H: release H if present. Always succeeds.\nWRITE H P W: if H is absent report MISSING. Otherwise overwrite starting at zero-based position P; if any character would be outside 0..5 report RANGE. Keep all other handles unchanged. Each page whose content changes and which is shared must be replaced in H by a fresh private one. Update private pages in place. Never detach an unchanged page, even when the write overlaps it.\nREAD H: print the six characters or MISSING if absent.\nFREE: print the number of free physical pages as a decimal digit.\n\nIf an otherwise valid command needs more pages than are free, report FULL. All errors leave everything unchanged, including the free count and sharing relationships. Each command emits exactly one line; print OK for successful mutations (including no-ops) and otherwise the specified result.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\ntypedef struct {\n    int refs;\n    char bytes[3];\n} Page;\n\nstatic Page pages[4];\nstatic int map[4][2] = {{-1,-1}, {-1,-1}, {-1,-1}, {-1,-1}};\n\nstatic int reserve(void) {\n    for (int i = 0; i < 4; ++i) {\n        if (pages[i].refs == 0) {\n            pages[i].refs = 1;\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void drop(int h) {\n    for (int j = 0; j < 2; ++j) {\n        int p = map[h][j];\n        if (p >= 0) --pages[p].refs;\n        map[h][j] = -1;\n    }\n}\n\nstatic const char *create(int h) {\n    if (map[h][0] >= 0) return \"BUSY\";\n    for (int j = 0; j < 2; ++j) {\n        int p = reserve();\n        if (p < 0) {\n            drop(h);\n            return \"FULL\";\n        }\n        memset(pages[p].bytes, '0', 3);\n        map[h][j] = p;\n    }\n    return \"OK\";\n}\n\nstatic const char *clone_to(int src, int dst) {\n    if (map[src][0] < 0) return \"MISSING\";\n    if (src == dst) return \"OK\";\n    for (int j = 0; j < 2; ++j) {\n        map[dst][j] = map[src][j];\n        ++pages[map[dst][j]].refs;\n    }\n    return \"OK\";\n}\n\nstatic const char *patch(int h, int pos, const char *word) {\n    if (map[h][0] < 0) return \"MISSING\";\n    int n = (int)strlen(word);\n    if (pos + n > 6) return \"RANGE\";\n    char next[6];\n    for (int j = 0; j < 2; ++j)\n        memcpy(next + 3*j, pages[map[h][j]].bytes, 3);\n    memcpy(next + pos, word, n);\n\n    int copy[2] = {-1, -1};\n    for (int j = 0; j < 2; ++j) {\n        Page *old = &pages[map[h][j]];\n        if (old->refs == 1 || pos >= 3*j + 3 || pos + n <= 3*j) continue;\n        copy[j] = reserve();\n        if (copy[j] < 0) {\n            return \"FULL\";\n        }\n    }\n    for (int j = 0; j < 2; ++j) {\n        if (copy[j] >= 0) {\n            --pages[map[h][j]].refs;\n            map[h][j] = copy[j];\n        }\n        memcpy(pages[map[h][j]].bytes, next + 3*j, 3);\n    }\n    return \"OK\";\n}\n\nint main(void) {\n    char op[6], word[7];\n    int h, arg;\n    while (scanf(\"%5s\", op) == 1) {\n        if (!strcmp(op, \"FREE\")) {\n            int free_count = 0;\n            for (int i = 0; i < 4; ++i) free_count += pages[i].refs == 0;\n            printf(\"%d\\n\", free_count);\n            continue;\n        }\n        if (scanf(\"%d\", &h) != 1) return 1;\n        if (!strcmp(op, \"NEW\")) puts(create(h));\n        else if (!strcmp(op, \"DROP\")) {\n            drop(h);\n            puts(\"OK\");\n        } else if (!strcmp(op, \"CLONE\")) {\n            if (scanf(\"%d\", &arg) != 1) return 1;\n            puts(clone_to(h, arg));\n        } else if (!strcmp(op, \"WRITE\")) {\n            if (scanf(\"%d%6s\", &arg, word) != 2) return 1;\n            puts(patch(h, arg, word));\n        } else if (map[h][0] < 0) puts(\"MISSING\");\n        else {\n            for (int j = 0; j < 2; ++j) fwrite(pages[map[h][j]].bytes, 1, 3, stdout);\n            putchar('\\n');\n        }\n    }\n    return 0;\n}\n",
+    "design": {
+      "skills": "Copy-on-write aliasing, page ownership, resource exhaustion and atomic writes.",
+      "rationale": "An update may need zero, one or two fresh pages depending on both content and sharing. A failed reservation must not affect future allocations.",
+      "risk": "Value checks alone miss leaked pages and premature detachment. Probe free counts, retry after failure and write again through surviving aliases."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/snapshot-pool/reference.c",
+    "vectors": "benchmarks/c/snapshot-pool/vectors.json",
+    "mutations": [
+      {
+        "description": "Leak the first reservation when detaching the second page fails.",
+        "find": "if (copy[0] >= 0) --pages[copy[0]].refs;\n            return \"FULL\";",
+        "replace": "return \"FULL\";",
+        "case": 2
+      },
+      {
+        "description": "Detach every touched shared page even if its bytes are unchanged.",
+        "find": "old->refs == 1 || !memcmp(old->bytes, next + 3*j, 3)",
+        "replace": "old->refs == 1 || pos >= 3*j + 3 || pos + n <= 3*j",
+        "case": 3
+      },
+      {
+        "description": "Forget to release the live clone destination.",
+        "find": "drop(dst);\n    for (int j = 0; j < 2; ++j)",
+        "replace": "for (int j = 0; j < 2; ++j)",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-bounded-log",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "instruction_following",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Write a complete C11 program. Preserve the diagnostic interface of a bounded C-string renderer. Each of 0 to 64 LF-terminated lines has the form C:HEX. C is a single decimal digit 0..9 (destination capacity including the final NUL). After the colon there are 0 to 64 printable ASCII characters (space through ~). Require consecutive pairs of hex digits, either case. On an odd length or any non-hex character print only ERROR, even for an error beyond the output limit.\n\nEach decoded byte produces one indivisible token. A double quote or backslash becomes that character prefixed with a backslash. Copy all other bytes 0x20..0x7E literally. Render every other byte, including 00, as the four characters \\xHH with uppercase hex. Do not reinterpret the tokens.\n\nPrint STATUS:NEEDED:CONSUMED:[PREFIX] with literal colons and brackets. NEEDED is the full rendered length excluding the terminator. STATUS is OK if NEEDED < C and CUT otherwise, including CUT for C=0 even on empty input. PREFIX is the longest initial sequence of complete tokens fitting in max(C-1,0) characters. Never skip a token to fit a later one. CONSUMED counts decoded bytes represented in that prefix, not hex characters. Use canonical decimal, keep spaces and punctuation in PREFIX, and do not print any NUL.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "design": {
+      "skills": "Compatibility with a bounded C-string API, hex validation and atomic escapes.",
+      "rationale": "The full rendering length, consumed input and visible prefix advance differently. A capacity cut cannot stop validation.",
+      "risk": "A buffer full of ordinary ASCII hides partial escapes. Cases include spare room after a rejected token, zero capacity, and malformed suffixes."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/bounded-log/reference.c",
+    "vectors": "benchmarks/c/bounded-log/vectors.json",
+    "mutations": [
+      {
+        "description": "Spend the terminator slot on visible output.",
+        "find": "used + len < cap",
+        "replace": "used + len <= cap",
+        "case": 2
+      },
+      {
+        "description": "Slip shorter tokens into space after the first non-fitting token.",
+        "find": "used == needed && used + len < cap",
+        "replace": "used + len < cap",
+        "case": 3
+      },
+      {
+        "description": "Report only the bytes rendered into the buffer as the full length.",
+        "find": "needed, consumed, buffer);",
+        "replace": "used, consumed, buffer);",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-patch-register",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "instruction_following",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Write a complete C11 program. Implement the backward-compatible patch interface for an eight-character device register. The initial register is ABCDEFGH, positions 0..7 left to right. Each of 0 to 128 LF-terminated lines is one transaction of 1..8 tokens separated by single spaces. Syntax is guaranteed. In these token forms d, s, n are each a single digit 0..9 and X is one uppercase ASCII letter:\nWdX writes X at d. TdX tests that position d equals X. Both require d in 0..7 or fail with RANGE. A valid test whose comparison fails gives MISMATCH.\nCsdn copies n characters from s to d. Require s+n <= 8 and d+n <= 8 even when n is zero, else RANGE. Overlap is allowed: read the entire source as it stands immediately before this copy, then write the destination.\n\nExecute in order; earlier edits in the same transaction are visible. On the first failing token, stop, discard all edits from this line and print ERROR I TEXT where ERROR is the specific word RANGE or MISMATCH, I the 1-based failing token index in decimal and TEXT the unchanged register. Do not validate later tokens first. Otherwise commit and print OK MM TEXT with the resulting register. MM is exactly two uppercase hex digits encoding the change mask: bit i (weight 2^i) is set precisely when position i differs between the start and end of the transaction. Use one space between output fields. Continue from the committed register on the next line.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "design": {
+      "skills": "Atomic batch editing, overlap-safe copies and exact diagnostic compatibility.",
+      "rationale": "Each copy sees prior edits but not its own writes. Failure order, visible rollback and net rather than touched bits all affect output.",
+      "risk": "A forward loop can corrupt rightward overlap; reading from the transaction start misses earlier writes. Tests distinguish these and restore edited bytes before commit."
+    },
+    "source_file": "main.c",
+    "compile": [
+      "cc",
+      "-std=c11",
+      "-O2",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/c/patch-register/reference.c",
+    "vectors": "benchmarks/c/patch-register/vectors.json",
+    "mutations": [
+      {
+        "description": "Copy left to right without protecting overlapped input.",
+        "find": "memmove(work + b, work + a, n);",
+        "replace": "for (int i = 0; i < n; ++i) work[b+i] = work[a+i];",
+        "case": 2
+      },
+      {
+        "description": "Run tests against committed text rather than earlier edits.",
+        "find": "work[a] != p[2]",
+        "replace": "live[a] != p[2]",
+        "case": 3
+      },
+      {
+        "description": "Encode positions from the high bit down.",
+        "find": "mask |= 1u << i;",
+        "replace": "mask |= 1u << (7 - i);",
+        "case": 1
+      },
+      {
+        "description": "Source all copies from the beginning of the batch.",
+        "find": "memmove(work + b, work + a, n);",
+        "replace": "memmove(work + b, live + a, n);",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "c-review-option-block",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "review",
+    "difficulty": "medium",
+    "kind": "review",
+    "prompt": "Review this C11 code. The input p points to an array of n bytes (1..512, values 0..255). out points to a separate writable object. A block is a sequence of complete fields, each a one-byte tag, one-byte length and exactly that many value bytes. Tag 1 must occur exactly once and contain a two-byte big-endian port (all values legal). Tag 2 is optional, contains a single byte 0 or 1, defaults to 0 and may repeat only with the same value. Tags 128..255 must be skipped, even with zero length. No other tags or padding are legal. Return 1 and publish both settings for a valid block, or 0 and leave the output unchanged otherwise.\n\nSelect every real contract violation from the candidates and no others. Return exactly one JSON object of the form {\"selected_ids\":[\"ID\"]}, without other keys or prose. Order is irrelevant; duplicates are forbidden.\n\n#include <stddef.h>\n\ntypedef struct { unsigned port, flag; } Settings;\n\nint parse(const unsigned char *p, size_t n, Settings *out) {\n    Settings next = {0, 0};\n    unsigned seen = 0;\n    while (n >= 2) {\n        unsigned tag = p[0], length = p[1];\n        n -= 2;\n        p += 2;\n        if (length > n) return 0;\n        if (tag == 1) {\n            if (length != 2 || (seen & 1)) return 0;\n            next.port = 256u * p[0] + p[1];\n            seen |= 1;\n        } else if (tag == 2) {\n            if (length != 1 || p[0] > 1) return 0;\n            if (seen == 2 && next.flag != p[0]) return 0;\n            next.flag = p[0];\n            seen |= 2;\n        } else if (tag < 128) return 0;\n        n -= length;\n        p += length;\n    }\n    if (!(seen & 1)) return 0;\n    *out = next;\n    return 1;\n}\n\nCandidates:\nA: A conflicting flag repeated after the port may overwrite the first flag and still produce success.\nB: A zero-length tag 128 at the end of a valid block prevents the cursor from advancing past its header.\nC: A flag preceding the port can cause a later duplicate port to escape the duplicate check.\nD: A final tag 2 with a zero length can read beyond the array when checking the flag value.\nE: After complete fields including the port, a lone trailing tag byte can be accepted as if the block ended cleanly.\nF: A complete port whose high byte is 255 can be decoded below 65280 because the multiplication loses high bits.",
+    "design": {
+      "skills": "Length-delimited parsing, duplicate policy and portable integer bounds.",
+      "rationale": "The parser consumes headers separately from values and tracks two independent options in one bit mask.",
+      "risk": "A: after both tags seen is 3, bypassing equality with 2. E: n=1 exits the loop. Headers always advance, port uses a bit test, length short-circuits access and unsigned holds 65535."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "A conflicting flag repeated after the port may overwrite the first flag and still produce success."
+        },
+        {
+          "id": "B",
+          "description": "A zero-length tag 128 at the end of a valid block prevents the cursor from advancing past its header."
+        },
+        {
+          "id": "C",
+          "description": "A flag preceding the port can cause a later duplicate port to escape the duplicate check."
+        },
+        {
+          "id": "D",
+          "description": "A final tag 2 with a zero length can read beyond the array when checking the flag value."
+        },
+        {
+          "id": "E",
+          "description": "After complete fields including the port, a lone trailing tag byte can be accepted as if the block ended cleanly."
+        },
+        {
+          "id": "F",
+          "description": "A complete port whose high byte is 255 can be decoded below 65280 because the multiplication loses high bits."
+        }
+      ],
+      "answer_ids": [
+        "A",
+        "E"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "D",
+            "E"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "c-review-draining-slot",
+    "version": "1.0.0",
+    "language": "C",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review this C11 code. This single-threaded lease manager uses one initially zeroed slot. All pointers are valid. Keys are positive integers, fresh on every open attempt. For other calls any positive key, including a stale one, is possible. Operations return 1 for success, 0 for rejection. A rejected call must leave all state unchanged.\n\nopen_slot requires a vacant slot and starts an active generation with zero pins. pin requires the current active key and fewer than three pins. retire requires the current active key and starts draining it: no further pins or retires for that generation. unpin requires a matching generation and at least one pin, releasing one whether active or draining. Only draining generations finish, immediately upon having zero pins. Finish must vacate the slot and call completed exactly once with the old key. The callback may do nothing, or synchronously open a new generation, pin it once and retire it before returning. Preserve all effects of these calls. There is no other reentry or direct field access.\n\nSelect every real contract violation from the candidates and no others. Return exactly one JSON object of the form {\"selected_ids\":[\"ID\"]}, without other keys or prose. Order is irrelevant; duplicates are forbidden.\n\ntypedef struct {\n    unsigned key, pins;\n    int draining;\n} Slot;\n\nvoid completed(Slot *s, unsigned key);\n\nstatic void finish(Slot *s) {\n    unsigned done = s->key;\n    s->key = 0;\n    completed(s, done);\n    s->draining = 0;\n}\n\nint open_slot(Slot *s, unsigned key) {\n    if (s->key) return 0;\n    *s = (Slot){key, 0, 0};\n    return 1;\n}\n\nint pin(Slot *s, unsigned key) {\n    if (s->key != key || s->pins >= 3) return 0;\n    ++s->pins;\n    return 1;\n}\n\nint retire(Slot *s, unsigned key) {\n    if (s->key != key || s->draining) return 0;\n    s->draining = 1;\n    if (!s->pins) finish(s);\n    return 1;\n}\n\nint unpin(Slot *s, unsigned key) {\n    if (!s->pins) return 0;\n    unsigned left = --s->pins;\n    if (key != s->key) return 0;\n    if (!left && s->draining) finish(s);\n    return 1;\n}\n\nCandidates:\nA: With a passive callback, retiring a generation holding one pin calls completed before that pin is released.\nB: The old draining flag prevents open_slot from reusing the slot during the callback.\nC: A draining generation below the pin limit can acquire an additional pin before finishing.\nD: A rejected unpin for an earlier key can consume a pin belonging to a newer generation.\nE: A successful unpin of the last active pin, before any retire, can vacate an otherwise healthy generation.\nF: During immediate completion of an unpinned generation, completed receives the vacant sentinel instead of the retired key.\nG: Completion of one generation can lose a retirement requested by the callback for the next generation, leaving it open after its last unpin.",
+    "design": {
+      "skills": "Lease lifetime, stale requests and state ownership across synchronous callback reentry.",
+      "rationale": "Review requires tracking active, retiring and vacant states across generation reuse, including writes after an external call.",
+      "risk": "C: pin ignores draining. D: decrement precedes key validation. G: the outer cleanup erases the new retirement. The saved key survives vacancy; opening tests only key, and normal completion requires both zero pins and draining."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "With a passive callback, retiring a generation holding one pin calls completed before that pin is released."
+        },
+        {
+          "id": "B",
+          "description": "The old draining flag prevents open_slot from reusing the slot during the callback."
+        },
+        {
+          "id": "C",
+          "description": "A draining generation below the pin limit can acquire an additional pin before finishing."
+        },
+        {
+          "id": "D",
+          "description": "A rejected unpin for an earlier key can consume a pin belonging to a newer generation."
+        },
+        {
+          "id": "E",
+          "description": "A successful unpin of the last active pin, before any retire, can vacate an otherwise healthy generation."
+        },
+        {
+          "id": "F",
+          "description": "During immediate completion of an unpinned generation, completed receives the vacant sentinel instead of the retired key."
+        },
+        {
+          "id": "G",
+          "description": "Completion of one generation can lose a retirement requested by the callback for the next generation, leaving it open after its last unpin."
+        }
+      ],
+      "answer_ids": [
+        "C",
+        "D",
+        "G"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "C",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "C",
+            "D",
+            "G"
+          ]
+        },
+        {
+          "selected_ids": [
+            "C",
+            "G"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  }
+]

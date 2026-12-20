@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "Q *\u0000F z\u0000D obj\u0000L lib\u0000F .cfg\u0000F Z\u0000Q *\u0000Q .*\u0000Q lib\u0000",
+      "expected": "END 0\u0000FILE Z\u0000FILE z\u0000END 2\u0000FILE .cfg\u0000END 1\u0000END 0\u0000"
+    },
+    {
+      "input": "F -n\u0000F  two words \u0000F a\nb\u0000F a?b\u0000F a*b\u0000Q a?b\u0000Q  * \u0000Q -n\u0000Q ??\u0000",
+      "expected": "FILE a\nb\u0000FILE a*b\u0000FILE a?b\u0000END 3\u0000FILE  two words \u0000END 1\u0000FILE -n\u0000END 1\u0000FILE -n\u0000END 1\u0000"
+    },
+    {
+      "input": "F \u0000D .\u0000L ..\u0000F a/b\u0000Q \u0000Q [ab]\u0000Q a/b\u0000Q a\\b\u0000Q ?\u0000",
+      "expected": "ERROR\u0000ERROR\u0000ERROR\u0000ERROR\u0000ERROR\u0000ERROR\u0000ERROR\u0000ERROR\u0000END 0\u0000"
+    },
+    {
+      "input": "D dir\u0000F dir\u0000F keep\u0000L keep\u0000L link\u0000D link\u0000F .a\u0000F .ab\u0000Q .?\u0000Q *\u0000Q *a\u0000",
+      "expected": "ERROR\u0000ERROR\u0000ERROR\u0000FILE .a\u0000END 1\u0000FILE keep\u0000END 1\u0000END 0\u0000"
+    },
+    {
+      "input": "F [%s]\u0000F $x\u0000F *.sh\u0000F *.sh\u0000Q *\u0000Q *.sh\u0000Q $x\u0000",
+      "expected": "ERROR\u0000FILE $x\u0000FILE *.sh\u0000FILE [%s]\u0000END 3\u0000FILE *.sh\u0000END 1\u0000FILE $x\u0000END 1\u0000"
+    },
+    {
+      "input": "F ab\u0000F @(ab)\u0000Q @(ab)\u0000",
+      "expected": "FILE @(ab)\u0000END 1\u0000"
+    }
+  ]
+}

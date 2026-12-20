@@ -16,8 +16,8 @@ class SandboxScoringTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         _, tasks = load_dataset(DATASET)
-        cls.task = next(task for task in tasks if task["id"] == "python-clamp-sum")
-        cls.vectors = json.loads((ROOT / cls.task["vectors"]).read_text())["cases"]
+        cls.task = next(task for task in tasks if task["id"] == "python-log-level")
+        cls.vectors = json.loads((ROOT / cls.task["vectors"]).read_text(encoding="utf-8"))["cases"]
 
     def test_compile_timeout_is_model_failure_with_input_and_logs(self):
         outcome = SandboxResult("compile_timeout", compile_stderr="compiler stuck", compile_duration_seconds=1.0)

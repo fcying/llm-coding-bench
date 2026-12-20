@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "[]\n[[5,\"reject\"],[\"reject\",100000]]\n",
+      "expected": "[]\n[[\"primary\",5],[\"backup\",100000]]\n"
+    },
+    {
+      "input": "[[0,4],[null,\"throw\"],[100000,null]]\n",
+      "expected": "[[\"primary\",0],[\"primary\",null],[\"primary\",100000]]\n"
+    },
+    {
+      "input": "[[\"throw\",0],[\"reject\",null],[\"throw\",\"reject\"],[\"reject\",\"throw\"],[\"reject\",\"reject\"],[\"throw\",\"throw\"],[8,10]]\n[[\"throw\",2]]\n",
+      "expected": "[[\"backup\",0],[\"backup\",null],[\"failed\",null],[\"failed\",null],[\"failed\",null],[\"failed\",null],[\"primary\",8]]\n[[\"backup\",2]]\n"
+    }
+  ]
+}

@@ -26,6 +26,11 @@ class ScoringTests(unittest.TestCase):
         self.assertFalse(output_matches('[' * 1100 + '0' + ']' * 1100 + '\n', '0\n', 'jsonl'))
         self.assertEqual(score_review('[' * 1100 + '0' + ']' * 1100, ['a'], ['a'])['status'], 'Failed')
 
+    def test_conflicting_object_fields_are_not_overwritten(self):
+        text = '{"selected_ids":["B"],"selected_ids":["A"]}'
+        self.assertEqual(score_review(text, ["A"], ["A", "B"])["status"], "Failed")
+        self.assertFalse(output_matches('{"n":2,"n":1}\n', '{"n":1}\n', 'jsonl'))
+
     def test_review_zero_denominator(self):
         self.assertIsNone(review_metrics([])["f1"])
         self.assertIsNone(summarize([])["percent"])

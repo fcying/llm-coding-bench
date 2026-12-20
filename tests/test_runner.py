@@ -1,15 +1,26 @@
 import json
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from llm_coding_bench.api import APIError
 from llm_coding_bench.runner import execute_task
 
 
-MANIFEST = json.loads(Path("benchmarks/manifest.json").read_text())
-TOOL = next(t for t in MANIFEST["tasks"] if t["kind"] == "tool")
-REVIEW = next(t for t in MANIFEST["tasks"] if t["kind"] == "review")
+# Small protocol fixtures independent of the versioned benchmark and its prompts.
+BASE = {"id": "test", "version": "1", "language": "JSON", "category": "test",
+        "difficulty": "easy", "prompt": "Test", "limits": {"output_bytes": 4096}}
+CODING = dict(BASE, kind="coding")
+REVIEW = dict(BASE, kind="review", review={"candidates": [{"id": "A"}], "answer_ids": ["A"]})
+TOOL = dict(BASE, kind="tool", tool={"schemas": [], "max_calls": 2, "finish": {"cost": 120}, "fixtures": [
+    {"id": "stock", "name": "get_inventory", "arguments": {"sku": "MUG-7"},
+     "requires": [], "result": {"weight_grams": 350}},
+    {"id": "cost", "name": "quote_shipping", "arguments": {"weight_grams": 350, "country": "US"},
+     "requires": ["stock"], "result": {"cost": 120}},
+]})
+PARALLEL = dict(BASE, kind="tool", tool={"schemas": [], "max_calls": 2, "finish": {"total": 5}, "fixtures": [
+    {"id": key, "name": "balance", "arguments": {"account": key}, "result": {"amount": value},
+     "requires": [], "parallel": "accounts"} for key, value in (("a", 2), ("b", 3))
+]})
 CONNECTION = {"base_url": "http://localhost", "model": "test", "api_key": "key"}
 
 
@@ -45,6 +56,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(execute_task(TOOL, CONNECTION, request=fake_request([
             {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]))["status"], "Failed")
 
+    def test_duplicate_fields_and_nonfinite_arguments_fail_without_replay(self):
+        for arguments in ('{"sku":"X","sku":"MUG-7"}', '{"sku":1e999}'):
+            reply = call("get_inventory", {}, "1")
+            reply["tool_calls"][0]["function"]["arguments"] = arguments
+            result = execute_task(TOOL, CONNECTION, request=fake_request([reply]))
+            self.assertEqual(result["reason"], "invalid_tool_call")
+            self.assertEqual(result["tool_metrics"]["invalid_calls"], 1)
+
+    def test_a_batch_cannot_read_a_sibling_result_or_split_a_required_pair(self):
+        batch = call("get_inventory", {"sku": "MUG-7"}, "1")
+        batch["tool_calls"].extend(call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2")["tool_calls"])
+        for task, reply in ((TOOL, batch), (PARALLEL, call("balance", {"account": "a"}, "1"))):
+            result = execute_task(task, CONNECTION, request=fake_request([reply]))
+            self.assertEqual(result["status"], "Failed")
+            self.assertEqual(result["tool_metrics"]["successful_calls"], 0)
+            self.assertFalse(any(m["role"] == "tool" for m in result["conversation"]))
+
+    def test_an_alternative_consumes_the_same_step(self):
+        stock, cost = TOOL["tool"]["fixtures"]
+        other = {"name": "stock_by_id", "arguments": {"id": 7}, "result": stock["result"]}
+        tool = dict(TOOL["tool"], fixtures=[dict(stock, alternatives=[other]), cost])
+        task = dict(TOOL, tool=tool)
+        for first in (stock, other):
+            for second in (stock, other):
+                replies = [call(first["name"], first["arguments"], "1"),
+                           call(second["name"], second["arguments"], "2")]
+                result = execute_task(task, CONNECTION, request=fake_request(replies))
+                self.assertEqual(result["reason"], "unexpected_tool_call")
+                self.assertEqual(result["tool_metrics"]["successful_calls"], 1)
+
     def test_capability_config_does_not_short_circuit(self):
         connection = dict(CONNECTION, capabilities={"tool_calling": False})
         result = execute_task(TOOL, connection, request=fake_request([
@@ -53,9 +94,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["reason"], "incorrect_tool_result")
 
     def test_parallel_invalid_json_counts_all_calls(self):
-        tasks = json.loads(Path("benchmarks/phase3_tools/tasks.json").read_text())
-        task = next(item for item in tasks if item["id"] == "tool-p3-balances-parallel")
-        fixture = task["tool"]["rounds"][0]
+        task = PARALLEL
+        fixture = task["tool"]["fixtures"]
         calls = [{"id": str(index), "type": "function", "function": {
             "name": item["name"], "arguments": json.dumps(item["arguments"])}}
                  for index, item in enumerate(fixture)]
@@ -71,12 +111,12 @@ class RunnerTests(unittest.TestCase):
     def test_review_and_missing_sandbox(self):
         response = {"role": "assistant", "content": '{"selected_ids":["A"]}'}
         self.assertEqual(execute_task(REVIEW, CONNECTION, request=fake_request([response]))["status"], "Passed")
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": "source"}]))
         self.assertEqual((result["status"], result["reason"]), ("Infrastructure Error", "sandbox_unavailable"))
 
     def test_payload_and_fenced_source(self):
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         seen = []
         def request(base_url, key, payload, timeout, retries):
             seen.append((payload, timeout, retries))
@@ -100,21 +140,21 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(result["metrics"]["prompt_tokens"])
 
     def test_ambiguous_fences_rejected_without_sandbox(self):
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         for content in ("```python\npass", "```\na\n```\n```\nb\n```"):
             result = execute_task(coding, CONNECTION, request=fake_request([{"content": content}]))
             self.assertEqual(result["reason"], "ambiguous_markdown_fences")
             self.assertEqual(result["raw_answer"], content)
 
     def test_direct_source_with_inline_backticks_is_unchanged(self):
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         source = 'print("```")\n'
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": source}]))
         self.assertEqual(result["candidate_source"], source)
         self.assertEqual(result["reason"], "sandbox_unavailable")
 
     def test_single_fence_with_prose_and_truncated_artifact(self):
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         content = "Here is the code:\n```python\nprint(1)\n```\nEnd."
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": content}]))
         self.assertEqual(result["candidate_source"], "print(1)")
@@ -129,7 +169,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["raw_answer"], content)
 
     def test_finish_reasons_and_malformed_choices(self):
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         for reason, expected in (("length", "Truncated Response"), ("content_filter", "Failed"),
                                  ("other", "Failed"), ("tool_calls", "Failed")):
             def request(base_url, key, payload, timeout, retries):
@@ -278,16 +318,15 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(result["metrics"]["client_tokens_per_second"])
 
     def test_parallel_round_and_output_limit(self):
-        tasks = json.loads(Path("benchmarks/phase3_tools/tasks.json").read_text())
-        task = next(item for item in tasks if item["id"] == "tool-p3-balances-parallel")
-        group = task["tool"]["rounds"][0]
+        task = PARALLEL
+        group = task["tool"]["fixtures"]
         calls = [{"id": str(index), "type": "function", "function": {
             "name": item["name"], "arguments": json.dumps(item["arguments"])}}
                  for index, item in enumerate(group)]
         replies = [{"role": "assistant", "tool_calls": calls},
                    {"role": "assistant", "content": json.dumps(task["tool"]["finish"])}]
         self.assertEqual(execute_task(task, CONNECTION, request=fake_request(replies))["status"], "Passed")
-        coding = next(t for t in MANIFEST["tasks"] if t["kind"] == "coding")
+        coding = CODING
         coding = dict(coding, limits=dict(coding["limits"], output_bytes=2))
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": "abc"}]))
         self.assertEqual((result["status"], result["reason"]), ("Failed", "response_too_large"))

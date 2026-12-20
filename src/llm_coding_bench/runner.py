@@ -6,7 +6,7 @@ import re
 import time
 
 from .api import APIError, DEFAULT_TIMEOUT, MAX_RETRIES, request_chat
-from .scoring import score_review
+from .scoring import score_review, unique_object
 
 SYSTEM_PROMPT = "Follow the task instructions exactly. Do not assume access to external resources."
 
@@ -98,18 +98,14 @@ def _usage(response):
     return values
 
 
-def _tool_rounds(tool):
-    if "rounds" in tool:
-        return tool["rounds"]
-    rounds = []
-    for expected in tool["expected_calls"]:
-        matches = [fixture for fixture in tool["fixtures"]
-                   if fixture["name"] == expected["name"]
-                   and _equal_json(fixture["arguments"], expected["arguments"])]
-        if len(matches) != 1:
-            raise ValueError("invalid tool fixture")
-        rounds.append(matches)
-    return rounds
+def _ready_calls(fixtures, completed):
+    # Snapshot prerequisites before the batch: a sibling cannot consume a result
+    # that has not yet been sent back to the model.
+    for step in fixtures:
+        if step["id"] not in completed and completed.issuperset(step["requires"]):
+            yield step, step
+            for alternative in step.get("alternatives", ()):
+                yield step, alternative
 
 
 def _json_value(text):
@@ -134,9 +130,18 @@ def _json_value(text):
                 raise ValueError("JSON nesting limit exceeded")
         elif char in "]}":
             depth -= 1
+
     def reject_constant(value):
         raise ValueError("invalid JSON constant")
-    return json.loads(text, parse_constant=reject_constant)
+
+    def finite_number(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("non-finite tool number")
+        return number
+
+    return json.loads(text, parse_constant=reject_constant, parse_float=finite_number,
+                      object_pairs_hook=unique_object)
 
 
 def execute_task(task, connection, sandbox_runner=None, *, request=request_chat):
@@ -150,8 +155,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 {"role": "user", "content": task["prompt"]}]
     result["conversation"] = [dict(message) for message in messages]
     calls = []
-    tool_rounds = []
-    round_index = 0
+    completed = set()
     used_ids = set()
     seen_calls = set()
     tool_metrics = {"calls": 0, "correct_tool": 0, "correct_arguments": 0,
@@ -163,7 +167,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
     sandbox_duration = 0.0
     try:
         if task["kind"] == "tool":
-            tool_rounds = _tool_rounds(task["tool"])
+            fixtures = task["tool"]["fixtures"]
         while True:
             payload = {"model": connection["model"], "messages": list(messages), "stream": True}
             if connection.get("stream_options_supported") is not False:
@@ -264,21 +268,14 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 result.update(status="Failed", reason="unexpected_tool_call")
                 break
             if task["kind"] == "tool" and tool_calls:
-                limit = task["tool"].get("max_calls", task["tool"].get("scoring", {}).get("max_calls", 0))
-                if not isinstance(tool_calls, list) or len(calls) + len(tool_calls) > limit or round_index >= len(tool_rounds):
-                    count = len(tool_calls) if isinstance(tool_calls, list) else 1
-                    tool_metrics["calls"] += count
-                    tool_metrics["invalid_calls"] += count
-                    result.update(status="Failed", reason="invalid_tool_sequence")
-                    break
-                available = list(tool_rounds[round_index])
-                matched = []
-                if len(tool_calls) != len(available):
-                    tool_metrics["calls"] += len(tool_calls)
+                tool_metrics["calls"] += len(tool_calls)
+                if tool_metrics["calls"] > task["tool"]["max_calls"]:
                     tool_metrics["invalid_calls"] += len(tool_calls)
                     result.update(status="Failed", reason="invalid_tool_sequence")
                     break
-                tool_metrics["calls"] += len(tool_calls)
+                available = list(_ready_calls(fixtures, completed))
+                matched = []
+                batch = set()
                 for call in tool_calls:
                     try:
                         function = call["function"]
@@ -299,20 +296,27 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                     if fingerprint in seen_calls:
                         tool_metrics["repeated_calls"] += 1
                     seen_calls.add(fingerprint)
-                    if any(item["name"] == name for item in available):
+                    by_name = [(step, option) for step, option in available
+                               if step["id"] not in batch and option["name"] == name]
+                    if by_name:
                         tool_metrics["correct_tool"] += 1
-                    matches = [item for item in available if item["name"] == name
-                               and _equal_json(item["arguments"], arguments)]
-                    if not matches:
+                    for step, option in by_name:
+                        if _equal_json(option["arguments"], arguments):
+                            batch.add(step["id"])
+                            matched.append((call_id, option))
+                            tool_metrics["correct_arguments"] += 1
+                            break
+                    else:
                         tool_metrics["invalid_calls"] += 1
                         result.update(status="Failed", reason="unexpected_tool_call")
-                        continue
-                    fixture = matches[0]
-                    available.remove(fixture)
-                    matched.append((call_id, fixture))
-                    tool_metrics["correct_arguments"] += 1
                 if len(matched) != len(tool_calls):
                     break
+                groups = {step["parallel"] for step in fixtures if step["id"] in batch and "parallel" in step}
+                if any(step.get("parallel") in groups and step["id"] not in batch for step in fixtures):
+                    tool_metrics["invalid_calls"] += len(batch)
+                    result.update(status="Failed", reason="invalid_tool_sequence")
+                    break
+                completed.update(batch)
                 for call_id, fixture in matched:
                     tool_message = {"role": "tool", "tool_call_id": call_id,
                                     "content": json.dumps(fixture["result"], separators=(",", ":"))}
@@ -320,7 +324,6 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                     result["conversation"].append(dict(tool_message))
                     if not (isinstance(fixture["result"], dict) and "error" in fixture["result"]):
                         tool_metrics["successful_calls"] += 1
-                round_index += 1
                 continue
             content = message.get("content")
             if not isinstance(content, str):
@@ -338,7 +341,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 except (ValueError, RecursionError):
                     result.update(status="Failed", reason="invalid_final_json")
                     break
-                if round_index == len(tool_rounds) and _equal_json(final, task["tool"]["finish"]):
+                if len(completed) == len(fixtures) and _equal_json(final, task["tool"]["finish"]):
                     tool_metrics["task_completed"] = True
                     result.update(status="Passed", reason=None)
                 else:

@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "9:4162207e\n9:225C\n9:00fF\n9:5B5d3a20\n9:1f7F\n",
+      "expected": "OK:4:4:[Ab ~]\nOK:4:2:[\\\"\\\\]\nOK:8:2:[\\x00\\xFF]\nOK:4:4:[[]: ]\nOK:8:2:[\\x1F\\x7F]\n"
+    },
+    {
+      "input": "0:\n1:\n1:41\n0:00\n2:41\n2:22\n5:00\n4:00\n5:41424344\n",
+      "expected": "CUT:0:0:[]\nOK:0:0:[]\nCUT:1:0:[]\nCUT:4:0:[]\nOK:1:1:[A]\nCUT:2:0:[]\nOK:4:1:[\\x00]\nCUT:4:0:[]\nOK:4:4:[ABCD]\n"
+    },
+    {
+      "input": "5:41004243\n3:415c42\n9:5c2280205c\n9:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n",
+      "expected": "CUT:7:1:[A]\nCUT:4:1:[A]\nCUT:11:3:[\\\\\\\"\\x80]\nCUT:128:2:[\\xFF\\xFF]\n"
+    },
+    {
+      "input": "9:f\n1:g0\n0:112233F\n3:4142434x\n5:41 2\n3:0x\n9:4242\n",
+      "expected": "ERROR\nERROR\nERROR\nERROR\nERROR\nERROR\nOK:2:2:[BB]\n"
+    },
+    {
+      "input": "3:41  42\n",
+      "expected": "ERROR\n"
+    }
+  ]
+}

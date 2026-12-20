@@ -1,0 +1,526 @@
+[
+  {
+    "id": "bash-flag-split",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "code_generation",
+    "difficulty": "easy",
+    "kind": "coding",
+    "prompt": "Write a Bash wrapper that classifies a command's arguments without interpreting their contents. Stdin contains 0 to 32 LF-terminated lines (at most 128 bytes each, printable ASCII or tabs). Each line is ONE literal argument, possibly empty.\n\nWhile reading leading options, print OPT: followed by the unchanged argument and LF for any argument starting with a hyphen and at least one more character, except the exact separator --. Consume that separator without printing it and stop recognizing options. The first other argument (including a lone - or an empty argument) also stops option recognition but is itself an operand. Print ARG: followed by the unchanged argument and LF for each operand, including every subsequent argument even if it looks like an option or separator.\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Literal argv boundaries, option termination and quoted reads.",
+      "rationale": "One mode switch distinguishes wrapper flags from arguments for the wrapped command.",
+      "risk": "The separator is special only in option mode. No shell tokenization or option-value lookup is implied."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/flag-split/reference.sh",
+    "vectors": "benchmarks/bash/flag-split/vectors.json",
+    "mutations": [
+      {
+        "description": "Treat the stdin operand - as an option.",
+        "find": "-?*)",
+        "replace": "-*)",
+        "case": 3
+      },
+      {
+        "description": "Resume parsing flags after a positional argument.",
+        "find": "    options=0\n  fi",
+        "replace": "    :\n  fi",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-artifact-glob",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "code_generation",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Write a Bash artifact selector for a build directory. Stdin is 0 to 22 NUL-terminated ASCII records, each at most 96 bytes before NUL. Each consists of one of F, D, L or Q, a single space and a literal remainder. Remainders can contain whitespace including LF, shell punctuation and leading hyphens. Never execute input.\n\nThe directory starts empty. F name adds a regular file, D name a directory, L name a symlink to an existing regular file outside this directory. A name must be nonempty, not . or .. and contain no slash. For an invalid name or an already occupied name emit ERROR as one NUL-terminated record and change nothing. Successful additions are silent.\n\nQ pattern lists only regular files (exclude symlinks). If the pattern is empty or contains /, [ or backslash, emit just ERROR and continue. Otherwise use whole-basename shell glob rules in the C locale: * matches zero or more bytes and ? one byte; other characters are literal. Leading dots require a literal dot at the start of the pattern. In ascending unsigned byte order, emit one record FILE name per match, then a record END n with the decimal match count, even for zero. All output records, including errors, end with NUL, not LF. Commands see all prior additions.\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "NUL-safe path reads, pathname expansion, hidden files, symlink exclusion and byte ordering.",
+      "rationale": "Globs must expand but their whitespace must not split. A link to a regular file also passes the usual file test.",
+      "risk": "Only * and ? are operators. The private directory and restricted patterns avoid dependence on host contents or locale collation."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/artifact-glob/reference.sh",
+    "vectors": "benchmarks/bash/artifact-glob/vectors.json",
+    "mutations": [
+      {
+        "description": "Follow regular-file symlinks when filtering matches.",
+        "find": " -f $file && ! -L $file ",
+        "replace": " -f $file ",
+        "case": 1
+      },
+      {
+        "description": "Let a wildcard include hidden artifacts.",
+        "find": "shopt -s nullglob",
+        "replace": "shopt -s nullglob dotglob",
+        "case": 4
+      },
+      {
+        "description": "Quote the pattern along with the directory, preventing expansion.",
+        "find": "in \"$dir\"/$value;",
+        "replace": "in \"$dir/$value\";",
+        "case": 2
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-redirect-replay",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "code_generation",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Write a Bash diagnostic tool to replay two output descriptors against a private set of initially absent files. Read 0 to 22 LF-terminated lines on stdin, each at most 64 printable ASCII bytes. Top-level items are SHOW name or a BEGIN line followed by zero or more operations and an END line. Blocks never nest. All lines follow the grammar below with single space separators. Names match [a-z]{1,12}; d and s are 1 or 2.\n\nAt BEGIN both descriptors are closed. Operations execute in order:\nOPEN d name   Create if missing, truncate to zero bytes and bind d at offset zero.\nAPPEND d name   Create if missing and bind d in append mode; every write goes to the then current end.\nDUP d s   Replace d by a duplicate of s, sharing its open file description (mode and offset). This includes d=s.\nCLOSE d   Unbind d, a no-op if closed.\nWRITE d text   Write exactly text and an LF. Text is the entire remainder after the second space and may be empty.\n\nAn open replaces only d and creates an independent description even for the same file. Rebinding or closing one descriptor does not close its duplicates. Ordinary writes overwrite at the current offset and advance it by bytes written, without truncating. Truncating through a new open does not reset other offsets: a later write beyond EOF fills the gap with zero bytes. WRITE on a closed descriptor or DUP from one fails: retain earlier effects but skip the rest of this block. There are no other failures. At END close both descriptors, keep the files for future blocks and print FAIL if an operation failed, OK otherwise.\n\nSHOW name prints MISSING for an absent file or the complete file bytes as lowercase hex (two digits per byte, no separators; blank for an empty file). Every result is one LF-terminated line. Treat all data literally.\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "File descriptor aliasing, independent opens, sparse writes, redirection lifetime and diagnostic isolation.",
+      "rationale": "Duplicates must share position but survive rebinding; truncate and append interact with preexisting descriptions even on a failed block.",
+      "risk": "Hex reveals embedded zeros and trailing LFs. Deterministic sequential operations avoid concurrent writer and filesystem timing assumptions."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/redirect-replay/reference.sh",
+    "vectors": "benchmarks/bash/redirect-replay/vectors.json",
+    "mutations": [
+      {
+        "description": "Open the second append stream in truncating mode.",
+        "find": "APPEND:2) exec 5>>",
+        "replace": "APPEND:2) exec 5>",
+        "case": 3
+      },
+      {
+        "description": "Reuse the trimmed read field instead of preserving the literal text.",
+        "find": "\"${line#* * }\" >&4",
+        "replace": "\"$arg\" >&4",
+        "case": 5
+      },
+      {
+        "description": "Ignore a failed write to the second stream.",
+        "find": ">&5 || exit 1",
+        "replace": ">&5 || :",
+        "case": 5
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-pipeline-receipts",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "bugfix",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Fix this Bash receipt generator for an export pipeline. Stdin consists of 0 to 32 independent requests, each an LF-terminated line: a source flag and a sink flag (each one digit, 0 or 1), then a colon and up to 128 printable ASCII bytes of literal payload. Empty payload is valid. A malformed line (at most 131 printable bytes) prints INVALID and is skipped.\n\nThe source emits the payload followed by LF even on failure, then returns 11 if its flag is 1, otherwise 0. The sink reads the line and writes it with its LF even on failure, then returns 22 if its flag is 1, otherwise 0. For a successful pipeline print SAVED: followed by the exact payload. If either stage failed, discard the data and print FAILED:s:t with the actual decimal source and sink statuses respectively. Print one LF-terminated receipt per input line. A failure must not affect later requests.\n\nCurrent program:\nsource_row() {\n  printf '%s\\n' \"$2\"\n  if [[ $1 == 1 ]]; then return 11; fi\n}\nsink() {\n  read row\n  printf '%s\\n' \"$row\"\n  if [[ $1 == 1 ]]; then return 22; fi\n}\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\nwhile IFS= read -r line; do\n  [[ $line == ??:* ]] || { echo INVALID; continue; }\n  source_row \"${line:0:1}\" \"${line##*:}\" | sink \"${line:1:1}\" > \"$tmp\"\n  if (( $? )); then\n    printf 'FAILED:%s:%s\\n' \"${PIPESTATUS[@]}\"\n  else\n    printf 'SAVED:'\n    cat \"$tmp\"\n  fi\ndone\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Pipeline status capture, failure priority, literal payload handling and record validation.",
+      "rationale": "Both stage results must survive branching and a failing producer can still send a complete record.",
+      "risk": "The two stages always transfer one line; broken pipes and environment-specific I/O failures are outside the protocol."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/pipeline-receipts/reference.sh",
+    "vectors": "benchmarks/bash/pipeline-receipts/vectors.json",
+    "mutations": [
+      {
+        "description": "Use the final command alone to decide success.",
+        "find": "rc[0] || rc[1]",
+        "replace": "rc[1]",
+        "case": 1
+      },
+      {
+        "description": "Collapse a simultaneous failure into the upstream error.",
+        "find": "\"${rc[@]}\"",
+        "replace": "\"${rc[0]}\" \"$(( rc[0] ? 0 : rc[1] ))\"",
+        "case": 2
+      },
+      {
+        "description": "Take only the suffix after the last colon.",
+        "find": "${line#*:}",
+        "replace": "${line##*:}",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-install-lock",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "bugfix",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Fix this Bash installer. Stdin has 0 to 32 LF-terminated commands. HOLD places an external lock; FREE removes it (both idempotent and silent). SHOW prints three fields separated by spaces: BUSY or FREE for lock state, DIRTY or CLEAN for whether a stage or backup file exists, then MISSING or LIVE: immediately followed by the exact installed value. Initially unlocked, clean and missing.\n\nOther commands are PUT value, REJECT value or INTERRUPT value. Each has one separator space followed by 0 to 128 printable ASCII bytes, including possible further spaces. A locked request prints BUSY and changes nothing. Otherwise acquire the lock, stage the literal value and perform these steps:\n- REJECT fails validation before the previous file is moved.\n- For other requests move any live file to backup. INTERRUPT fails at this checkpoint, before publication (a controlled error, not a signal).\n- PUT publishes the staged value and prints OK. Both failure paths print FAILED and must leave the previous installation intact, including absence or an empty value.\n\nEach unlocked request must finish free of stage, backup and lock before the next command. Assume no other failures or actors. Print one LF after every result.\n\nCurrent program:\ndir=$(mktemp -d) || exit 1\ntrap 'rm -rf \"$dir\"' EXIT\ncd \"$dir\" || exit 1\ninstall_one() (\n  trap 'rm -f stage backup lock' EXIT\n  [[ -e lock ]] && { echo BUSY; exit; }\n  : > lock\n  printf '%s' \"$2\" > stage\n  [[ $1 == REJECT ]] && { echo FAILED; exit; }\n  if [[ -s live ]]; then mv live backup; fi\n  [[ $1 == INTERRUPT ]] && { echo FAILED; exit; }\n  mv stage live\n  echo OK\n)\nwhile IFS= read -r line; do\n  case $line in\n    HOLD) : > lock ;;\n    FREE) rm -f lock ;;\n    SHOW)\n      [[ -e lock ]] && printf 'BUSY ' || printf 'FREE '\n      [[ -e stage || -e backup ]] && printf 'DIRTY ' || printf 'CLEAN '\n      if [[ -e live ]]; then printf 'LIVE:%s\\n' \"$(cat live)\"; else echo MISSING; fi ;;\n    *) install_one \"${line%% *}\" \"${line#* }\" ;;\n  esac\ndone\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Subshell EXIT traps, lock ownership, staging, rollback and empty-file preservation.",
+      "rationale": "An early return must not release another owner's lock. Validation and post-backup failure need distinct cleanup without undoing a commit.",
+      "risk": "The scripted interruption is not a signal. SHOW and subsequent PUT commands expose leaked state, not the particular cleanup mechanism."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/install-lock/reference.sh",
+    "vectors": "benchmarks/bash/install-lock/vectors.json",
+    "mutations": [
+      {
+        "description": "Drop a lock on the busy return path.",
+        "find": "    printf 'BUSY\\n'",
+        "replace": "    rm -f lock\n    printf 'BUSY\\n'",
+        "case": 2
+      },
+      {
+        "description": "Restore only nonempty backups after an interrupted install.",
+        "find": "[[ -e backup ]]",
+        "replace": "[[ -s backup ]]",
+        "case": 3
+      },
+      {
+        "description": "Release the lock but retain uncommitted staging files.",
+        "find": "rm -f stage backup lock",
+        "replace": "rm -f backup lock",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-worker-drain",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "bugfix",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Repair this Bash job runner. Its observable contract is an ordered event log, independent of process timing. Stdin is 0 to 24 LF-terminated jobs in input order (IDs start at 1):\ndevice first second label\nThe first three separators are single spaces. Device is one lowercase ASCII letter. First and second are the worker's exit codes on attempts 1 and 2, each one of 0, 7, 75, 125. Label is the remaining 0 to 80 printable ASCII bytes, including any spaces. A worker emits its exact label and LF even on failure. Labels need not be unique.\n\nInitially all jobs are queued for attempt 1. Each wave takes the head of the queue and, if possible, the first later job for a DIFFERENT device. Leave all other jobs queued in their relative order. Collect the entire wave before scheduling again. In selection order, print one line per attempt: RUN id.attempt=code: followed by that attempt's exact worker output (including its LF).\n\nExit 0 is success, 7 is permanent failure. A 75 on attempt 1 schedules exactly one retry at the TAIL after all previously waiting jobs, in wave selection order. A 75 on attempt 2 is final. If ANY worker returns 125, finish reporting its whole wave but launch nothing further. Report every remaining queue entry, including retries due from that wave, as SKIP id.attempt followed by LF, in queue order. Stop when drained. No other output.\n\nCurrent program:\nwork() { printf '%s\\n' \"$1\"; return \"$2\"; }\nn=0\nqueue=()\nwhile IFS= read -r line; do\n  ((++n))\n  read -r dev[n] first[n] second[n] label[n] <<< \"$line\"\n  queue+=(\"$n\")\n  attempt[n]=1\ndone\ndir=$(mktemp -d) || exit 1\ntrap 'rm -rf \"$dir\"' EXIT\nwhile (( ${#queue[@]} )); do\n  wave=(\"${queue[@]:0:2}\")\n  queue=(\"${queue[@]:2}\")\n  for i in \"${wave[@]}\"; do\n    work \"${label[i]}\" \"${first[i]}\" > \"$dir/$i\" &\n    pid[i]=$!\n  done\n  for i in \"${wave[@]}\"; do\n    code=0\n    wait \"${pid[i]}\" || code=$?\n    printf 'RUN %d.%d=%d:' \"$i\" \"${attempt[i]}\" \"$code\"\n    cat \"$dir/$i\"\n    if (( code == 75 && attempt[i] == 1 )); then\n      queue=(\"$i\" \"${queue[@]}\")\n      attempt[i]=2\n    fi\n    if (( code == 125 )); then exit 0; fi\n  done\ndone\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Per-PID waits, device exclusion, retry fairness, output capture and orderly shutdown.",
+      "rationale": "The stop decision spans both workers. Device selection can bypass queued retries, and draining must account for new retries even after fatal status.",
+      "risk": "Only the deterministic log is scored. It proves neither actual parallelism nor wall-clock behavior; the fixture uses isolated output files."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/worker-drain/reference.sh",
+    "vectors": "benchmarks/bash/worker-drain/vectors.json",
+    "mutations": [
+      {
+        "description": "Fill the second slot without checking device exclusion.",
+        "find": "if (( ${#wave[@]} == 1 )) && [[ ${dev[i]} != \"${dev[head]}\" ]]; then",
+        "replace": "if (( ${#wave[@]} == 1 )); then",
+        "case": 1
+      },
+      {
+        "description": "Place retries ahead of untouched jobs.",
+        "find": "      queue+=(\"$i\")",
+        "replace": "      queue=(\"$i\" \"${queue[@]}\")",
+        "case": 2
+      },
+      {
+        "description": "Skip the other receipt and retry decision after a fatal status.",
+        "find": "    wait \"${pid[i]}\" || code=$?",
+        "replace": "    wait \"${pid[i]}\" || code=$?\n    if (( stop )); then continue; fi",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-env-scopes",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "instruction_following",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Implement the following compatibility interface for a Bash build wrapper. Stdin is 0 to 32 LF-terminated lines of up to 128 printable ASCII bytes each. Report only the managed environment: initially APP_MODE is set to prod, APP_NOTE is set to the empty string and all other managed variables are absent, regardless of the surrounding shell.\n\nUse these exact, case-sensitive commands (one space where shown). NAME must match APP_[A-Z]{1,8} in full.\nSET NAME=value   Set or replace a variable. Everything after the first equals sign is literal, including spaces and any more equals signs; it may be empty.\nUNSET NAME   Remove the binding if present.\nGET NAME   Print SET: followed by its exact value when present, otherwise UNSET.\nBEGIN   Start a nested scope inheriting a snapshot of the current environment.\nEND   Leave the innermost nested scope, restoring its parent unchanged. END at top level is invalid.\n\nOnly GET and errors produce output. Any malformed or unknown command prints INVALID and has no effect. Each output ends with LF. At EOF silently discard any open scopes. Never reinterpret input as shell code.\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Validated variable indirection, environment inheritance, empty versus unset values and scope restoration.",
+      "rationale": "The legacy protocol needs presence checks, exact field extraction and isolation across nested changes.",
+      "risk": "Only APP_ names with short uppercase suffixes are accepted, so shell internals and inherited host names cannot influence the transcript."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/env-scopes/reference.sh",
+    "vectors": "benchmarks/bash/env-scopes/vectors.json",
+    "mutations": [
+      {
+        "description": "Treat an empty binding as absent.",
+        "find": "[[ -v $key ]]",
+        "replace": "[[ -n ${!key} ]]",
+        "case": 1
+      },
+      {
+        "description": "Lose embedded equals signs and their prefix when assigning a value.",
+        "find": "value=${BASH_REMATCH[2]}",
+        "replace": "value=${line##*=}",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-argv-pack",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "instruction_following",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Implement the binary dry-run interface of a Bash upload wrapper. Read stdin as up to 40 NUL-terminated UTF-8 operands, optionally followed by one nonempty UTF-8 fragment lacking its terminator. Each operand or fragment has at most 80 bytes excluding NUL. Whitespace, LF, glob metacharacters, leading dashes and empty operands are data. Do not run an uploader.\n\nPreserve input order and use these exact rules:\n- Each invocation starts with two fixed arguments, send and --. Include at least one and at most three operands. The budget is 20 bytes for the ENTIRE argument vector: count the UTF-8 bytes of every argument plus one NUL per argument, including the two fixed arguments. No pointer charges.\n- Greedily add each complete operand if both limits allow it. If not, first emit any pending invocation. Start the next invocation with this operand if it fits alone. Otherwise emit OVERSIZE i, where i is its 1-based position among all input operands, and continue after it.\n- At EOF emit any pending invocation. If there is an unterminated fragment, then emit TRUNCATED i for its position, even if it would be oversized. Do not execute or include this fragment.\n\nEncode an invocation as a header record RUN n b (operand count n, total charged bytes b), followed by a record for each argument in order, including send and --. Every record, including errors and the last record, ends in NUL, not LF. Header and error fields use exactly one ASCII space and unpadded decimal numbers.\n\nRun under Bash 5 on Debian slim with GNU coreutils and writable /tmp. On all specified inputs, exit zero and write nothing else to stdout. Return only the complete Bash source as plain text without Markdown fences.",
+    "design": {
+      "skills": "NUL framing, array expansion, UTF-8 byte accounting, greedy argv packing and recovery from partial reads.",
+      "rationale": "Count and byte limits interact with mandatory arguments, record boundaries, oversized entries and a partial final read.",
+      "risk": "The fixed budget is part of this wrapper protocol, not host ARG_MAX. The transcript includes empty operands and exposes premature flushing."
+    },
+    "source_file": "main.sh",
+    "compile": null,
+    "run": [
+      "bash",
+      "{source}"
+    ],
+    "reference": "benchmarks/bash/argv-pack/reference.sh",
+    "vectors": "benchmarks/bash/argv-pack/vectors.json",
+    "mutations": [
+      {
+        "description": "Flush on an exact budget fit.",
+        "find": "|| bytes + cost > 20",
+        "replace": "|| bytes + cost >= 20",
+        "case": 2
+      },
+      {
+        "description": "Only report truncation if no complete operand preceded it.",
+        "find": "if [[ -n $arg ]]",
+        "replace": "if [[ -n $arg && $index == 0 ]]",
+        "case": 4
+      },
+      {
+        "description": "Enforce the byte budget but ignore the operand limit.",
+        "find": "${#args[@]} == 3 || bytes + cost > 20",
+        "replace": "bytes + cost > 20",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "bash-review-manifest",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review this Bash 5 function (default options, C locale). Given a readable NUL-terminated manifest of relative file paths and a directory name to exclude, visit every entry in order except paths starting with the LITERAL directory name followed by slash. Paths and directory names can contain spaces, line breaks, wildcard characters, backslashes and leading hyphens. The directory argument is a single nonempty component. The manifest contains only valid paths, possibly repeated.\n\nPass every included path unchanged to publish, which accepts --, is silent and returns 0 or 1. It may read some or all of its stdin for optional metadata, so give it immediate EOF. Continue after failures. Print a decimal count of successful publications followed by LF, and return 1 if any publication failed, otherwise 0. Assume successful shell I/O.\n\npublish_manifest() {\n  local manifest=$1 exclude=$2 path count=0 failed=0\n  while IFS= read -r -d '' path; do\n    [[ $path == $exclude/* ]] && continue\n    if ! publish -- \"$path\"; then\n      failed=$?\n    else\n      ((++count))\n    fi\n  done < \"$manifest\"\n  printf '%d\\n' \"$count\"\n  return \"$failed\"\n}\n\nCandidates:\nA: The metadata reader can advance the manifest stream past paths still awaiting publication.\nB: An exclusion containing a question mark can suppress a different directory as well.\nC: Backslashes preceding a NUL can make read join two adjacent path records.\nD: The input redirection on done puts the loop in a subshell, losing the success count.\nE: The status assigned to failed can report success even when publish returned 1.\nF: The two local initializers split arguments containing whitespace into additional declarations.\n\nSelect every real contract violation and no others. Return exactly one JSON object {\"selected_ids\":[\"ID\"]}, without prose or other keys. Order does not matter. Duplicates are forbidden.",
+    "design": {
+      "skills": "Pattern quoting in [[ ]], shared input descriptors, NUL records and negated return codes.",
+      "rationale": "B: the unquoted comparison operand is a pattern. D: publish inherits the loop input. E: ! reverses the failure before $? is read.",
+      "risk": "Redirection is not a pipeline; read -r and assignment context protect the data in the other candidates. No claim depends on a particular metadata length."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "The metadata reader can advance the manifest stream past paths still awaiting publication."
+        },
+        {
+          "id": "B",
+          "description": "An exclusion containing a question mark can suppress a different directory as well."
+        },
+        {
+          "id": "C",
+          "description": "Backslashes preceding a NUL can make read join two adjacent path records."
+        },
+        {
+          "id": "D",
+          "description": "The input redirection on done puts the loop in a subshell, losing the success count."
+        },
+        {
+          "id": "E",
+          "description": "The status assigned to failed can report success even when publish returned 1."
+        },
+        {
+          "id": "F",
+          "description": "The two local initializers split arguments containing whitespace into additional declarations."
+        }
+      ],
+      "answer_ids": [
+        "A",
+        "B",
+        "E"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "D",
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "E",
+            "F"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "bash-review-release",
+    "version": "1.0.0",
+    "language": "Bash",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review a standalone Bash 5 release script with one literal input path. All five helpers are external commands; each may independently fail with a nonzero status, even after emitting plausible output. checksum accepts -- and writes a nonempty single-line digest. encode accepts -- and streams to seal, which consumes the entire stream. verify checks a digest and an artifact path. publish takes an artifact path and may write both a receipt to stdout and diagnostics to stderr. Only publish emits diagnostics. Assume all filesystem operations, shell builtins and cleanup succeed. The script starts with separate stdout and stderr, default Bash options and valid temporary storage.\n\nContract: stop on checksum failure. Otherwise run the encode/seal pipeline, then verify only if both stages succeeded, then publish only if verification succeeded. On any helper failure print FAILED to the script's stdout and exit 1; on success print OK and exit 0. These markers each end with LF and are the only permitted stdout. Keep the receipt private, preserve publish diagnostics on stderr and remove the temporary directory on either exit.\n\nset -e -o pipefail\ndir=$(mktemp -d)\ntrap 'rm -rf -- \"$dir\"' EXIT\nship() {\n  local digest=$(checksum -- \"$1\") || return 1\n  encode -- \"$1\" | seal > \"$dir/artifact\"\n  verify \"$digest\" \"$dir/artifact\" || return 1\n  publish \"$dir/artifact\" 2>&1 > \"$dir/receipt\"\n}\nif ship \"$1\"; then\n  printf 'OK\\n'\nelse\n  printf 'FAILED\\n'\n  exit 1\nfi\n\nCandidates:\nA: The successful EXIT cleanup can replace the explicit exit 1 with a zero script status.\nB: A failing checksum can be hidden by the status of its local declaration.\nC: The function loses a nonzero publish status because the command lacks an explicit return statement.\nD: A path with whitespace can become multiple arguments inside checksum because the command substitution is unquoted.\nE: A failed verify can terminate the entire script via errexit before the FAILED branch is reached.\nF: A failed pipeline can still be followed by verification because ship is the condition of an if.\nG: Publish diagnostics can reach the marker stream because stderr is duplicated before stdout is redirected.\n\nSelect every real contract violation and no others. Return exactly one JSON object {\"selected_ids\":[\"ID\"]}, without prose or other keys. Order does not matter. Duplicates are forbidden.",
+    "design": {
+      "skills": "Declaration status, conditional errexit suppression, ordered redirections and EXIT traps.",
+      "rationale": "A: local masks substitution status. C: testing the function suppresses errexit even with pipefail. F: the first duplication retains the original stdout.",
+      "risk": "The final command determines the function result; explicit verification failure returns to the caller. Successful cleanup preserves exit status and the path is quoted inside checksum."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "The successful EXIT cleanup can replace the explicit exit 1 with a zero script status."
+        },
+        {
+          "id": "B",
+          "description": "A failing checksum can be hidden by the status of its local declaration."
+        },
+        {
+          "id": "C",
+          "description": "The function loses a nonzero publish status because the command lacks an explicit return statement."
+        },
+        {
+          "id": "D",
+          "description": "A path with whitespace can become multiple arguments inside checksum because the command substitution is unquoted."
+        },
+        {
+          "id": "E",
+          "description": "A failed verify can terminate the entire script via errexit before the FAILED branch is reached."
+        },
+        {
+          "id": "F",
+          "description": "A failed pipeline can still be followed by verification because ship is the condition of an if."
+        },
+        {
+          "id": "G",
+          "description": "Publish diagnostics can reach the marker stream because stderr is duplicated before stdout is redirected."
+        }
+      ],
+      "answer_ids": [
+        "B",
+        "F",
+        "G"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "B",
+            "G"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "C",
+            "F",
+            "G"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "E",
+            "F"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  }
+]

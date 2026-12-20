@@ -165,11 +165,14 @@ def report(result):
     filters = result.get("filters", {})
     lines = ["# Benchmark result", "", f"Model: `{_cell(model['id'])}`",
              f"API: `{_cell(model.get('base_url'))}`",
-             f"Dataset: `{_cell(dataset['sha256'])}`",
+             f"Dataset version: `{_cell(dataset.get('version'))}`",
+             f"Dataset hash: `{_cell(dataset['sha256'])}`",
              f"Run mode: `{_cell(result.get('mode'))}`",
              f"Status: **{_cell(result.get('status'))}**",
              f"Language filter: `{_cell(filters.get('language'))}`",
              f"Task filter: `{_cell(filters.get('task'))}`"]
+    if result.get("stop_reason"):
+        lines.append(f"Stopped: {_cell(result['stop_reason'])}")
     if result.get("label"):
         lines.append(f"Label: `{_cell(result['label'])}`")
     docker = result.get("environment", {}).get("docker") or {}

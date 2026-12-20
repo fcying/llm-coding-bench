@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "00:one\n10:second\n00:last\n",
+      "expected": "SAVED:one\nFAILED:11:0\nSAVED:last\n"
+    },
+    {
+      "input": "01:bad\n11:two failures\n00:\n01:\n",
+      "expected": "FAILED:0:22\nFAILED:11:22\nSAVED:\nFAILED:0:22\n"
+    },
+    {
+      "input": "\n0:\n20:no\n02:bad\nab:\n001:foo\n00\n 00:hi\n00:ok\n",
+      "expected": "INVALID\nINVALID\nINVALID\nINVALID\nINVALID\nINVALID\nINVALID\nINVALID\nSAVED:ok\n"
+    },
+    {
+      "input": "00:  x:y\\z %s \n00:-n\n00:::\n",
+      "expected": "SAVED:  x:y\\z %s \nSAVED:-n\nSAVED:::\n"
+    }
+  ]
+}

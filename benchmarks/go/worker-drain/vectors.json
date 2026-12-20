@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "ADD a x 20\nADD b x 20\nADD c z 20\nADD d y 20\nEND c 1 OK\nEND a 1 OK\nEND b 1 OK\nEND d 1 OK\nADD a y 5\n",
+      "expected": "ADD Sa1\nADD\nADD Sc1\nADD\nDONE Sd1\nDONE Sb1\nDONE\nDONE\nDUP\n"
+    },
+    {
+      "input": "CANCEL x\nEND x 1 OK\nADD a x 5\nADD b x 6\nCANCEL a\nCANCEL a\nADD c y 10\nADD d z 10\nEND a 2 OK\nEND a 1 FAIL\nEND a 1 OK\nEND c 1 OK\nCANCEL d\nTICK 6\nEND d 1 OK\nEND b 1 OK\n",
+      "expected": "MISS\nSTALE\nADD Sa1\nADD\nCANCEL\nMISS\nADD Sc1\nADD\nSTALE\nDRAIN Sb1\nSTALE\nDONE Sd1\nCANCEL\nTICK Xb\nDRAIN\nDRAIN\n"
+    },
+    {
+      "input": "ADD a x 6\nADD b x 7\nEND a 1 FAIL\nEND a 1 OK\nADD c y 6\nTICK 1\nTICK 1\nEND a 1 OK\nEND a 2 FAIL\nEND b 1 FAIL\nTICK 2\nEND b 2 OK\nEND c 1 OK\n",
+      "expected": "ADD Sa1\nADD\nRETRY\nSTALE\nADD Sc1\nTICK\nTICK Sa2\nSTALE\nFAILED Sb1\nRETRY\nTICK Sb2\nDONE\nDONE\n"
+    },
+    {
+      "input": "TICK 100\nADD z x 2\nADD b z 1\nADD c x 2\nADD d x 4\nADD e y 8\nTICK 2\nCANCEL c\nEND b 1 OK\nTICK 1\nEND z 1 OK\nTICK 1\nEND d 1 FAIL\nEND e 1 OK\n",
+      "expected": "TICK\nADD Sz1\nADD Sb1\nADD\nADD\nADD\nTICK Xz Xb Xc\nMISS\nDRAIN Se1\nTICK\nDRAIN Sd1\nTICK Xd\nDRAIN\nDONE\n"
+    },
+    {
+      "input": "ADD a x 4\nADD b x 6\nADD c y 8\nEND c 1 FAIL\nEND a 1 FAIL\nTICK 5\nCANCEL b\nEND b 1 OK\nEND c 2 FAIL\nADD d z 1\nEND d 1 FAIL\nTICK 1\n",
+      "expected": "ADD Sa1\nADD\nADD Sc1\nRETRY\nRETRY\nTICK Xa Sb1 Sc2\nCANCEL\nDRAIN\nFAILED\nADD Sd1\nRETRY\nTICK Xd\n"
+    },
+    {
+      "input": "ADD a x 10\nADD b x 10\nADD c y 10\nADD d z 10\nEND a 1 FAIL\nADD e w 10\nTICK 2\nEND c 1 OK\nCANCEL b\nEND a 2 OK\nEND e 1 FAIL\nADD f w 10\nCANCEL e\nCANCEL e\nADD e q 1\n",
+      "expected": "ADD Sa1\nADD\nADD Sc1\nADD\nRETRY Sd1\nADD\nTICK\nDONE Sa2\nCANCEL\nDONE Se1\nRETRY\nADD\nCANCEL Sf1\nMISS\nDUP\n"
+    },
+    {
+      "input": "ADD a x 3\nTICK 1\nEND a 1 FAIL\nTICK 2\n",
+      "expected": "ADD Sa1\nTICK\nRETRY\nTICK Xa\n"
+    }
+  ]
+}

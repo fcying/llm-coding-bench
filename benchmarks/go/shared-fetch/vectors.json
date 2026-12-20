@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "SUB a r\nSUB b r\nREAD a\nREAD b\nCHECK b\nFINISH b OK\nFINISH a OK\nCHECK a\nCANCEL a\nREAD b\nREAD b\nREAD a\nREAD a\nFINISH a ERROR\nSUB b r\nSUB c r\n",
+      "expected": "START a\nJOIN a\nWAIT\nWAIT\nUNKNOWN\nSTALE\nSENT\nSTOPPED\nMISS\nOK\nCLOSED\nOK\nCLOSED\nSTALE\nDUP\nSTART c\n"
+    },
+    {
+      "input": "FORGET x\nCANCEL z\nREAD z\nCHECK z\nFINISH z ERROR\nSUB a x\nSUB b x\nCANCEL a\nREAD a\nCHECK a\nCANCEL a\nSUB c x\nCANCEL b\nFINISH a ERROR\nREAD c\nREAD c\nREAD b\nCHECK a\n",
+      "expected": "MISS\nMISS\nUNKNOWN\nUNKNOWN\nSTALE\nSTART a\nJOIN a\nCANCELED\nCLOSED\nRUNNING\nMISS\nJOIN a\nCANCELED\nSENT\nERROR\nCLOSED\nCLOSED\nSTOPPED\n"
+    },
+    {
+      "input": "SUB a x\nFORGET x\nCHECK a\nSUB b x\nSUB c x\nFORGET x\nSUB d x\nFINISH b ERROR\nSUB e x\nREAD b\nREAD c\nREAD d\nCANCEL a\nCHECK a\nFINISH a OK\nSUB f x\nFINISH d OK\nREAD a\nREAD e\nREAD f\n",
+      "expected": "START a\nDETACHED\nRUNNING\nSTART b\nJOIN b\nDETACHED\nSTART d\nSENT\nJOIN d\nERROR\nERROR\nWAIT\nCANCELED\nSTOPPED\nSTALE\nJOIN d\nSENT\nCLOSED\nOK\nOK\n"
+    },
+    {
+      "input": "SUB x y\nSUB x x\nSUB y x\nCANCEL x\nCHECK x\nSUB a y\nFINISH x OK\nREAD a\nFORGET x\nFORGET x\nSUB b y\nFINISH y OK\nREAD y\nCANCEL b\nCANCEL a\nCHECK a\nFINISH a ERROR\nREAD a\nREAD b\nSUB x z\n",
+      "expected": "START x\nDUP\nSTART y\nCANCELED\nSTOPPED\nSTART a\nSTALE\nWAIT\nDETACHED\nMISS\nJOIN a\nSENT\nOK\nCANCELED\nCANCELED\nSTOPPED\nSTALE\nCLOSED\nCLOSED\nDUP\n"
+    },
+    {
+      "input": "SUB a a\nSUB b a\nSUB c a\nCANCEL c\nREAD b\nSUB d b\nFORGET a\nFINISH d ERROR\nREAD d\nREAD d\nCHECK a\nFINISH a ERROR\nCANCEL b\nREAD a\nREAD b\nREAD c\nCHECK d\n",
+      "expected": "START a\nJOIN a\nJOIN a\nCANCELED\nWAIT\nSTART d\nDETACHED\nSENT\nERROR\nCLOSED\nRUNNING\nSENT\nMISS\nERROR\nERROR\nCLOSED\nSTOPPED\n"
+    }
+  ]
+}

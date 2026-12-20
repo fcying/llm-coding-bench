@@ -1,0 +1,24 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "G|a\nP|a|1|\nG|a\nP|a|1|\nD|a|1\nP|a2|999| : test \nG|a2\nG|a\n",
+      "expected": "MISS:0\nOK\nHIT:1:\nSAME\nCONFLICT\nOK\nHIT:999: : test \nHIT:1:\n"
+    },
+    {
+      "input": "D|x|7\nD|x|7\nP|x|7|\nP|x|3|old\nG|x\nP|x|10|one\nP|x|10|two\nD|x|9\nG|x\nD|x|11\nG|x\n",
+      "expected": "OK\nSAME\nCONFLICT\nSTALE\nMISS:7\nOK\nCONFLICT\nSTALE\nHIT:10:one\nOK\nMISS:11\n"
+    },
+    {
+      "input": "P|z|1|a\\|b\\\\c\\td\nG|z\nP|z|1|a\\|b\\\\c\\td\nP|z|2|\\\\t\\\\\\|\nG|z\nP|z|1|bad\\x\nP|z|3|x\\\nP|z|3|x|y\nG|z\n",
+      "expected": "OK\nHIT:1:a|b\\\\c\\td\nSAME\nOK\nHIT:2:\\\\t\\\\|\nERR\nERR\nERR\nHIT:2:\\\\t\\\\|\n"
+    },
+    {
+      "input": "\nP|x|3\nP|X|1|t\nD|x|01\nD|x|0\nD|x|1000\nD|x|+1\nD|x|9|\nG|x|\nG|x \np|x|1|ok\nG|\nG|x\n",
+      "expected": "ERR\nERR\nERR\nERR\nERR\nERR\nERR\nERR\nERR\nERR\nERR\nERR\nMISS:0\n"
+    }
+  ]
+}

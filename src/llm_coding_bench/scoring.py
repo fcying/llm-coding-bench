@@ -9,6 +9,14 @@ MODEL_FAILURES = {"Failed", "Timeout", "Compile Error", "Compile Timeout", "Runt
                   "Runtime Timeout", "Output Limit", "Truncated Response"}
 
 
+def unique_object(pairs):
+    """Do not let the last of two conflicting answer fields win silently."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
 def _json_equal(left, right):
     if isinstance(left, bool) or isinstance(right, bool):
         return type(left) is type(right) and left == right
@@ -46,7 +54,8 @@ def _parse_jsonl(text):
                 raise ValueError("JSON output is not compact")
         def reject_constant(value):
             raise ValueError("invalid JSON constant")
-        result.append(json.loads(line, parse_float=Decimal, parse_constant=reject_constant))
+        result.append(json.loads(line, parse_float=Decimal, parse_constant=reject_constant,
+                                 object_pairs_hook=unique_object))
     return result
 
 
@@ -65,7 +74,7 @@ def output_matches(actual, expected, comparison="exact"):
 def score_review(text, expected_ids, candidate_ids):
     """Score a closed-set review response without rewarding duplicates."""
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=unique_object)
     except (ValueError, TypeError, RecursionError):
         return {"status": "Failed", "reason": "invalid_json", "tp": 0,
                 "fp": 0, "fn": len(expected_ids)}

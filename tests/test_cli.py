@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class SmokeTests(unittest.TestCase):
     def test_concurrent_runs_produce_distinct_files_without_auth_or_inference_parameters(self):
         received = []
+        tasks = json.loads((ROOT / "benchmarks/typescript/tasks.json").read_text(encoding="utf-8"))
+        task = next(t for t in tasks if t["id"] == "typescript-review-cache")
+        answer = json.dumps({"selected_ids": task["review"]["answer_ids"]})
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -25,7 +28,7 @@ class SmokeTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 received.append((body, self.headers.get("Authorization")))
                 chunks = [
-                    {"choices": [{"index": 0, "delta": {"role": "assistant", "content": '{"selected_ids":["A"]}'}, "finish_reason": None}]},
+                    {"choices": [{"index": 0, "delta": {"role": "assistant", "content": answer}, "finish_reason": None}]},
                     {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                     {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}},
                 ]
@@ -45,7 +48,7 @@ class SmokeTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update({"BENCH_MODEL": "org/model:Q4", "BENCH_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
                             "BENCH_API_KEY": "", "OPENAI_API_KEY": "wrong-secret", "OPENAI_BASE_URL": "http://wrong"})
-                command = [sys.executable, str(ROOT / "run.py"), "--task", "typescript-review-discount",
+                command = [sys.executable, str(ROOT / "run.py"), "--task", "typescript-review-cache",
                            "--label", "Q4/test", "--rebuild"]
                 processes = [subprocess.Popen(command, cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                              for _ in range(2)]
@@ -59,12 +62,12 @@ class SmokeTests(unittest.TestCase):
                 self.assertEqual(len({path.stem for path in paths}), 2)
                 self.assertEqual({path.stem for path in paths}, {path.stem for path in reports})
                 for path in paths:
-                    self.assertTrue(path.name.startswith("org-model-Q4_typescript-review-discount_Q4-test_"))
+                    self.assertTrue(path.name.startswith("org-model-Q4_typescript-review-cache_Q4-test_"))
                     text = path.read_text()
                     result = json.loads(text)
-                    self.assertEqual(result["mode"], "typescript-review-discount")
+                    self.assertEqual(result["mode"], "typescript-review-cache")
                     self.assertEqual(result["status"], "Complete")
-                    self.assertEqual(result["filters"], {"language": None, "task": "typescript-review-discount"})
+                    self.assertEqual(result["filters"], {"language": None, "task": "typescript-review-cache"})
                     self.assertEqual(len(result["tasks"]), 1)
                     self.assertEqual(result["tasks"][0]["status"], "Passed")
                     self.assertIsNone(result["environment"]["docker"])
@@ -82,7 +85,7 @@ class SmokeTests(unittest.TestCase):
 
                 for args in (["run"], ["--dataset", str(ROOT / "benchmarks")],
                              ["--task", "missing-task"],
-                             ["--smoke", "--task", "typescript-review-discount"]):
+                             ["--smoke", "--task", "typescript-review-cache"]):
                     with self.subTest(args=args):
                         completed = subprocess.run([sys.executable, str(ROOT / "run.py"), *args],
                                                    cwd=temp, env=env, stdout=subprocess.PIPE,

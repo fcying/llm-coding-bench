@@ -1,0 +1,556 @@
+[
+  {
+    "id": "python-log-level",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "instruction_following",
+    "difficulty": "easy",
+    "kind": "coding",
+    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Classify each ASCII log line. The level is all text before the first colon. A colon is required; the message after it may be empty or contain more colons. Recognize exactly DEBUG, INFO, WARN, WARNING and ERROR, case sensitive and without trimming whitespace. Print WARNING for WARN, the level itself for the other recognized levels, and UNKNOWN for anything else. End every output line with LF.",
+    "design": {
+      "skills": "Exact log prefix recognition and legacy alias handling.",
+      "rationale": "One delimiter and a small fixed vocabulary suffice for the smoke check.",
+      "risk": "An empty message is legal; a missing colon is not. Tests separate these cases from padded prefixes."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/log-level/reference.py",
+    "vectors": "benchmarks/python/log-level/vectors.json",
+    "mutations": [
+      {
+        "description": "Accept padded prefixes.",
+        "find": "if not separator",
+        "replace": "level = level.strip()\n    if not separator",
+        "case": 2
+      },
+      {
+        "description": "Leave the legacy spelling unchanged.",
+        "find": "print(\"WARNING\")",
+        "replace": "print(level)",
+        "case": 1
+      },
+      {
+        "description": "Treat the last colon as the separator.",
+        "find": "line.partition",
+        "replace": "line.rpartition",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-batch-import",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "code_generation",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Build an order import report. Each input is an array of at most 100 rows. Object keys are unique; all numbers are small (absolute value at most 10000). A valid row is an object with exactly these three keys: id (a case-sensitive string of 1 to 8 ASCII letters or digits), sku (exactly three ASCII letters), qty (a JSON integer 1 through 99; booleans and floating-point numbers are not integers). Do not trim strings. Invalid rows receive status \"invalid\" and have no effect. Uppercase the sku before comparing or totaling. The first valid row per id receives \"new\" and contributes its quantity once. A later valid row with that id receives \"repeat\" if both normalized sku and qty match the first valid row, otherwise \"conflict\". Neither changes state. Return an object with status (array of row statuses in input order) and totals (object mapping each contributing uppercase sku to summed quantity).",
+    "design": {
+      "skills": "Validate heterogeneous rows, deduplicate by identity and aggregate canonical product codes.",
+      "rationale": "Validation must precede deduplication and a collision must preserve the accepted record.",
+      "risk": "Python considers booleans integers and Unicode letters alphabetic. Both invalid cases are paired with valid retries."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/batch-import/reference.py",
+    "vectors": "benchmarks/python/batch-import/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Accept booleans as integer quantities.",
+        "find": "type(row[\"qty\"]) is not int",
+        "replace": "not isinstance(row[\"qty\"], int)",
+        "case": 2
+      },
+      {
+        "description": "Forget the original payload after a conflict.",
+        "find": "        else:\n            accepted",
+        "replace": "            accepted[key] = (sku, qty)\n        else:\n            accepted",
+        "case": 3
+      },
+      {
+        "description": "Compare product only, ignoring quantity.",
+        "find": "accepted[key] == (sku, qty)",
+        "replace": "accepted[key][0] == sku",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-retry-queue",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "bugfix",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Fix the following program without changing its specified behavior. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Replay an array of at most 100 commands on an empty webhook queue. Names are lowercase ASCII words. Times are integer ticks between 0 and 1000. Commands execute in list order:\n- [\"add\",name,due] schedules attempt 1, replacing any pending attempt for that name. Even an unchanged due time gets a new position.\n- [\"cancel\",name] removes the pending attempt if any.\n- [\"poll\",now,success] delivers at most one pending attempt due at or before now: earliest due first, then earliest scheduling command. Poll times never decrease. Log null if none, otherwise log [name,attempt] and remove it. If success is false and this was attempt 1, schedule attempt 2 for now+2, with this poll as its scheduling command. Success is a boolean; a second failure never retries.\nReturn the array of poll log entries. All commands have the indicated forms.\n\nDefective program:\n\nimport heapq\nimport json\nimport sys\n\n\ndef dispatch(commands):\n    queue = []\n    pending = {}\n    log = []\n    for seq, (op, key, *args) in enumerate(commands):\n        if op == \"add\":\n            pending[key] = seq\n            heapq.heappush(queue, (args[0], seq, key, 1))\n        elif op == \"cancel\":\n            pending.pop(key, None)\n        else:\n            now = key\n            while queue and queue[0][0] <= now:\n                due, ticket, name, attempt = heapq.heappop(queue)\n                if name not in pending:\n                    continue\n                del pending[name]\n                log.append([name, attempt])\n                if not args[0] and attempt == 1:\n                    pending[name] = seq\n                    heapq.heappush(queue, (due + 2, seq, name, 2))\n                break\n            else:\n                log.append(None)\n    return log\n\n\nfor line in sys.stdin:\n    print(json.dumps(dispatch(json.loads(line)), separators=(\",\", \":\")))\n",
+    "design": {
+      "skills": "Stable priority scheduling with replacement, cancellation and a bounded retry.",
+      "rationale": "Fix queue identity and delayed delivery while preserving tie order and the one-item poll contract.",
+      "risk": "A stale ticket may precede a live job of the same name. Late polls distinguish scheduling time from nominal due time."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/retry-queue/reference.py",
+    "vectors": "benchmarks/python/retry-queue/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Treat superseded heap entries as live.",
+        "find": "pending.get(name) != ticket",
+        "replace": "name not in pending",
+        "case": 2
+      },
+      {
+        "description": "Base the retry delay on the old due time.",
+        "find": "now + 2",
+        "replace": "due + 2",
+        "case": 3
+      },
+      {
+        "description": "Retry failed second attempts.",
+        "find": "not args[0] and attempt == 1",
+        "replace": "not args[0]",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-review-overlay",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "review",
+    "difficulty": "medium",
+    "kind": "review",
+    "prompt": "Review this Python 3 tenant profile builder. base has exactly timeout (nonnegative int), labels (dict of string to list of strings), routes (dict of string to string) and tags (list of strings). patch is a subset of those fields with the same types. Inputs are ordinary dicts and lists, with no shared mutable objects. Use the patch timeout if present (zero disables the timeout). Merge labels and routes by key with patch entries replacing entire values. Tags are the distinct base then patch tags in first appearance order. Neither building the profile nor subsequently editing any part of it may change either input. Only the returned contents and this isolation matter.\n\ndef profile(base, patch):\n    labels = base[\"labels\"].copy()\n    labels.update(patch.get(\"labels\", {}))\n    routes = dict(patch.get(\"routes\", {}))\n    for key, value in base[\"routes\"].items():\n        routes.setdefault(key, value)\n    tags = list(dict.fromkeys(base[\"tags\"] + patch.get(\"tags\", [])))\n    return {\n        \"timeout\": patch.get(\"timeout\") or base[\"timeout\"],\n        \"labels\": labels,\n        \"routes\": routes,\n        \"tags\": tags,\n    }\n\nSelect every candidate that describes a real violation and no others. Return exactly one JSON object {\"selected_ids\":[\"ID\"]}; order does not matter, no duplicates, prose, or extra keys.\n\nA: If the same route exists in both inputs, processing base last gives the base target priority.\nB: A tenant trying to disable a positive default timeout can inherit that timeout instead.\nC: Removing a key from the returned routes can remove it from the supplied patch.\nD: Appending a string to a returned label list can alter a later profile built from the same inputs.\nE: A tag repeated in the patch can move behind tags that originally followed it in base.\nF: An empty list in a patch label can leave the corresponding nonempty base list in the result.",
+    "design": {
+      "skills": "Check fallback semantics, collection ownership and override precedence.",
+      "rationale": "Trace both immediate values and the effects of mutating the returned profile after a call.",
+      "risk": "Zero falls through the truthiness check; copied labels still share lists. setdefault keeps patch routes, while concatenation and ordered deduplication preserve first-tag order without sharing tags."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "If the same route exists in both inputs, processing base last gives the base target priority."
+        },
+        {
+          "id": "B",
+          "description": "A tenant trying to disable a positive default timeout can inherit that timeout instead."
+        },
+        {
+          "id": "C",
+          "description": "Removing a key from the returned routes can remove it from the supplied patch."
+        },
+        {
+          "id": "D",
+          "description": "Appending a string to a returned label list can alter a later profile built from the same inputs."
+        },
+        {
+          "id": "E",
+          "description": "A tag repeated in the patch can move behind tags that originally followed it in base."
+        },
+        {
+          "id": "F",
+          "description": "An empty list in a patch label can leave the corresponding nonempty base list in the result."
+        }
+      ],
+      "answer_ids": [
+        "B",
+        "D"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "B"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "D",
+            "E"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "python-profile-wire",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "instruction_following",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Maintain an initially empty profile store for one input stream. Each line contains at most 200 printable ASCII characters before its LF. Commands and fields are case sensitive; do not trim. Accept exactly these forms:\nP|key|rev|value   (put)\nD|key|rev         (delete)\nG|key             (get)\nThe spaces and parenthetical labels above are explanatory only. key matches [a-z][a-z0-9]*. rev is 1 to 999 in decimal, no leading zeros. Only value may have escapes. It may be empty. Scan left to right: \\| represents a literal pipe, \\\\ one backslash and \\t a tab. Other escapes, a trailing unpaired backslash or an unescaped pipe in value are invalid. Print ERR for any malformed line, even a stale write, without changing state.\nFor P and D, a key starts at revision 0. Any higher revision replaces the current record; print OK. A delete stores its revision even for an absent key. A lower revision prints STALE. At equal revision print SAME for the identical record (same operation and, for a put, same decoded value), otherwise CONFLICT. None of these non-increasing writes changes state.\nFor G print MISS:0 if never written, MISS:rev for a deletion, or HIT:rev:value for a live key. Substitute the decimal revision. In this reply value, double backslashes and encode tabs as the two characters \\t; leave pipes and all other characters literal. Print one response per input line followed by LF.",
+    "design": {
+      "skills": "Preserve a legacy delimited wire format while enforcing per-key monotonic revisions.",
+      "rationale": "Parsing and validation must finish before comparing revisions; deletions survive as tombstones and replies use a different escaping convention.",
+      "risk": "An absent key differs from a deletion and an empty value. Mixed backslashes and separators exercise single-pass decoding and re-encoding."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/profile-wire/reference.py",
+    "vectors": "benchmarks/python/profile-wire/vectors.json",
+    "mutations": [
+      {
+        "description": "Confuse empty values with deletions.",
+        "find": "if current is None:",
+        "replace": "if not current:",
+        "case": 1
+      },
+      {
+        "description": "Forget delete revisions.",
+        "find": "store[key] = (rev, value)",
+        "replace": "store[key] = (rev, value) if value is not None else (0, None)",
+        "case": 2
+      },
+      {
+        "description": "Reject escaped pipes by splitting every field.",
+        "find": "line.split(\"|\", 3)",
+        "replace": "line.split(\"|\")",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-dependency-cache",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "code_generation",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Implement a build-cost cache. Input is an array of at most 80 commands. Start with no definitions or cached costs. Names are lowercase ASCII words. Commands are well formed:\n- [\"set\",name,weight,dependencies] sets or replaces a definition. Weight is an integer 0..100 and dependencies is an ordered array of names. Repeats, undefined names and cycles are allowed.\n- [\"drop\",name] removes the definition if present.\n- [\"read\",name] queries cost.\nEvery set (even identical) and drop evicts the cached cost for that name and for all names depending on it directly or indirectly. Keep all other cached costs. No eager evaluation.\nFor each read, recursively visit the requested name depth first. Reuse cached costs without visiting dependencies. A visit to an undefined name fails with \"missing:NAME\"; a visit to a name already active on the recursion path fails with \"cycle:NAME\". Substitute the actual name. Otherwise on an uncached visit, append the defined name to this read's trace before evaluating dependencies in list order. Cache and return its weight plus every dependency cost, counting repeated edges repeatedly. Stop at the first failure. Keep all completed cache entries, including those from this read, but do not cache failures or partial costs. Undefined names and cycle back-edges do not enter the trace. Return an array of [cost_or_error,trace] pairs in read order. Costs fit in signed 32 bits.",
+    "design": {
+      "skills": "Implement dependency-aware caching with lazy graph evaluation and explicit invalidation.",
+      "rationale": "Updates can change graph topology; failed queries must retain successful descendant work without memoizing the failure.",
+      "risk": "An identical assignment still invalidates. Diamond and repeated edges distinguish value multiplicity from actual recomputation."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/dependency-cache/reference.py",
+    "vectors": "benchmarks/python/dependency-cache/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Flush unrelated completed dependencies on edits.",
+        "find": "for name in dirty:",
+        "replace": "for name in list(cache):",
+        "case": 2
+      },
+      {
+        "description": "Stop invalidation after one pass over definitions.",
+        "find": "if len(dirty) == count:",
+        "replace": "if len(dirty) >= count:",
+        "case": 2
+      },
+      {
+        "description": "Lose completed work on failure.",
+        "find": "value = str(exc)",
+        "replace": "cache.clear()\n                value = str(exc)",
+        "case": 3
+      },
+      {
+        "description": "Deduplicate repeated dependency contributions.",
+        "find": "for child in children:",
+        "replace": "for child in dict.fromkeys(children):",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-profile-history",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "bugfix",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Fix the following program without changing its specified behavior. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Repair the editor for grouped settings. Input is an array of at most 60 commands. Each session starts with an empty object mapping group names to nonempty settings objects, and empty undo and redo stacks. Group and setting names are lowercase ASCII words; values are integers -100..100. Return an array with one result per command. Commands have the indicated forms:\n- [\"show\"] returns a snapshot of the current object as it was then.\n- [\"edit\",changes] applies an array of changes in sequence as one transaction. [\"put\",group,name,value] creates or replaces a setting, creating the group if needed. [\"remove\",group,name] removes an existing setting and prunes an empty group. [\"check\",group,name,value] requires the setting to exist and equal value at this point. Missing targets of remove/check or a mismatched value abort the entire edit with result \"error\". A successful edit with no net content change returns \"same\". Neither error nor same affects state or history. Otherwise push the pre-edit state onto undo, install the new state, clear redo and return \"ok\".\n- [\"undo\"] or [\"redo\"] pops the corresponding stack, pushing the current state on the opposite stack and restoring the popped state. Return \"ok\", or \"empty\" without any change if the source stack is empty.\n\nDefective program:\n\nimport copy\nimport json\nimport sys\n\n\ndef edit(state, changes):\n    draft = copy.copy(state)\n    for op, group, name, *args in changes:\n        if op == \"put\":\n            draft.setdefault(group, {})[name] = args[0]\n        elif op == \"remove\":\n            del draft[group][name]\n            if not draft[group]:\n                del draft[group]\n        elif draft[group][name] != args[0]:\n            raise ValueError\n    return draft\n\n\ndef session(commands):\n    state = {}\n    past, future = [], []\n    output = []\n    for op, *args in commands:\n        if op == \"show\":\n            output.append(state)\n            continue\n        if op == \"edit\":\n            future.clear()\n            try:\n                draft = edit(state, args[0])\n            except (KeyError, ValueError):\n                output.append(\"error\")\n                continue\n            if draft == state:\n                output.append(\"same\")\n                continue\n            past.append(state)\n            state = draft\n        else:\n            src, dst = (past, future) if op == \"undo\" else (future, past)\n            if not src:\n                output.append(\"empty\")\n                continue\n            dst.append(state)\n            state = src.pop()\n        output.append(\"ok\")\n    return output\n\n\nfor line in sys.stdin:\n    print(json.dumps(session(json.loads(line)), separators=(\",\", \":\")))\n",
+    "design": {
+      "skills": "Keep undo, redo, read snapshots and nested updates consistent after partial errors.",
+      "rationale": "A new edit can be rejected, change nothing, or fork history. Correct behavior depends on both nested ownership and when the redo stack is discarded.",
+      "risk": "Failure after an earlier nested mutation must leave prior snapshots and both stacks intact. The tests also distinguish net changes from intermediate ones."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/profile-history/reference.py",
+    "vectors": "benchmarks/python/profile-history/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Isolate the outer map only.",
+        "find": "copy.deepcopy(state)",
+        "replace": "copy.copy(state)",
+        "case": 2
+      },
+      {
+        "description": "Clear redo even when an edit is a no-op.",
+        "find": "if draft == state:",
+        "replace": "future.clear()\n            if draft == state:",
+        "case": 3
+      },
+      {
+        "description": "Restore the oldest snapshot first.",
+        "find": "src.pop()",
+        "replace": "src.pop(0)",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-review-flight",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review this Python 3.11 asyncio loader. All calls use one event loop with its default task factory. fetch(key) is an async function that suspends, then returns an immutable value or raises ValueError. It does not call the loader. Keys are strings. Calls may overlap. A pending fetch is shared per key until it finishes or forget(key) is called. A new get must not join a completed or forgotten fetch. Forgetting only detaches the current fetch: existing waiters must still receive its result or exception. Cancelling any one get must propagate cancellation to that caller without cancelling the fetch, even if it was the last waiter. Completed fetches must eventually retire without disturbing replacements. The loop continues running until all work and callbacks have finished. Evaluate each claim against the code as given.\n\nimport asyncio\n\n\nclass Loader:\n    def __init__(self):\n        self.pending = {}\n\n    def forget(self, key):\n        self.pending.pop(key, None)\n\n    async def get(self, key):\n        task = self.pending.get(key)\n        if task is None or task.done():\n            task = asyncio.create_task(fetch(key))\n            self.pending[key] = task\n            task.add_done_callback(lambda done: self.pending.pop(key, None))\n        return await task\n\nSelect every candidate that describes a real violation and no others. Return exactly one JSON object {\"selected_ids\":[\"ID\"]}; order does not matter, no duplicates, prose, or extra keys.\n\nA: Two overlapping gets can both observe a missing key before either stores its task because create_task yields to the second get.\nB: Cancelling a get suspended at the return statement can also cancel the fetch awaited by another caller.\nC: After forget and a new get, completion of the older fetch can make the newer pending fetch undiscoverable.\nD: If a successful fetch finishes before its callback runs, the next get can join the completed task as a cache hit.\nE: After forget, dropping the dictionary reference to a pending task prevents a still-waiting get from receiving its successful value.\nF: When two active waiters share a failing fetch, the first waiter to observe ValueError consumes it and the second gets a normal return instead.\nG: A callback registered by one get can pop the key of a concurrent get for a different string because the two lambdas capture the same local variable.",
+    "design": {
+      "skills": "Analyze asyncio task sharing, cancellation isolation, callback races and exception retrieval.",
+      "rationale": "The same table can contain different generations for one key. Reviewers must distinguish cancellation of a waiter from explicit invalidation.",
+      "risk": "Awaiting a bare task forwards cancellation; stale callbacks pop replacements. Lookup and creation do not suspend, done tasks are bypassed, and each call captures its own key. Live waiters retain their task and can all observe its exception."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "Two overlapping gets can both observe a missing key before either stores its task because create_task yields to the second get."
+        },
+        {
+          "id": "B",
+          "description": "Cancelling a get suspended at the return statement can also cancel the fetch awaited by another caller."
+        },
+        {
+          "id": "C",
+          "description": "After forget and a new get, completion of the older fetch can make the newer pending fetch undiscoverable."
+        },
+        {
+          "id": "D",
+          "description": "If a successful fetch finishes before its callback runs, the next get can join the completed task as a cache hit."
+        },
+        {
+          "id": "E",
+          "description": "After forget, dropping the dictionary reference to a pending task prevents a still-waiting get from receiving its successful value."
+        },
+        {
+          "id": "F",
+          "description": "When two active waiters share a failing fetch, the first waiter to observe ValueError consumes it and the second gets a normal return instead."
+        },
+        {
+          "id": "G",
+          "description": "A callback registered by one get can pop the key of a concurrent get for a different string because the two lambdas capture the same local variable."
+        }
+      ],
+      "answer_ids": [
+        "B",
+        "C"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "B"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "C",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "python-lease-broker",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "code_generation",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Write a complete program. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Implement a deterministic device lease broker. Input is an array of up to 100 well-formed commands with nondecreasing integer times t in 0..500. Devices a, b and c start free and open. Client IDs consist of 1 to 12 lowercase ASCII letters. Each client may have at most one outstanding request (waiting or leased). Return a single chronological array of event arrays as specified below. No other events are emitted.\n\nAdvance through every integer tick through the last command time inclusive, even ticks without commands. At the start of each tick t, before any commands:\n1. End all leases expiring now, in device name order. Free the device and emit [t,\"expire\",client,device,token] for each.\n2. Remove all waiting requests whose deadline is now, in arrival order, emitting [t,\"timeout\",client] for each.\n3. Dispatch. Scan waiting requests once in arrival order. For each, grant the first currently free open device in that request's preference list, skipping requests with no match but keeping their place. Remove granted requests from the queue. Each grant gets a fresh integer token, starting at 1 and increasing by 1 globally, and expires at grant time + ttl. Emit [t,\"grant\",client,device,token].\n\nThen execute this tick's commands in input order. Dispatch after EACH command, before the next one. The following actions happen before that dispatch:\n- [t,\"want\",client,preferences,ttl,wait] appends a waiting request with deadline t+wait. Preferences is a nonempty ordered array of distinct device names; ttl and wait are integers 1..50. Reject if the client is already waiting or leased.\n- [t,\"release\",client,token] ends that client's current lease and frees the device, emitting [t,\"release\",client,device,token]. Reject unless the positive integer token matches that client's active lease.\n- [t,\"cancel\",client] removes a waiting request and emits [t,\"cancel\",client]. Reject unless the client is waiting.\n- [t,\"drain\",device] closes the device to new grants without revoking a lease. [t,\"open\",device] reopens it. Both are idempotent.\n- [t,\"tick\"] does nothing.\nEvery rejected command emits [t,\"reject\",client] without changing state. Do not advance beyond the last command.",
+    "design": {
+      "skills": "Simulate expiring resource leases, fencing tokens, drain mode, preference matching and client cancellation.",
+      "rationale": "Empty clock ticks can grant and then expire leases between commands. Simultaneous deadlines, blocked waiters and stale releases interact with two scheduling phases.",
+      "risk": "Deadlines exclude their endpoint. The vectors separate pre-command grants from post-command grants, and cover a drained free resource, token reuse attempts and multiple expirations."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/lease-broker/reference.py",
+    "vectors": "benchmarks/python/lease-broker/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Grant in alphabetical order rather than preference order.",
+        "find": "for device in choices:",
+        "replace": "for device in sorted(choices):",
+        "case": 1
+      },
+      {
+        "description": "Delay all intermediate grants until an input tick.",
+        "find": "            dispatch(clock)",
+        "replace": "            if clock == now:\n                dispatch(clock)",
+        "case": 2
+      },
+      {
+        "description": "Allow a recycled client to release a newer lease with an old token.",
+        "find": "and leases[device][1] == args[1]",
+        "replace": "and args[1] > 0",
+        "case": 3
+      },
+      {
+        "description": "Reopen a drained device when its lease expires.",
+        "find": "del leases[device]\n                    events",
+        "replace": "del leases[device]\n                    closed.discard(device)\n                    events",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "python-ledger-outbox",
+    "version": "1.0.0",
+    "language": "Python",
+    "category": "bugfix",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Fix the following program without changing its specified behavior. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Fix a ledger with nested transactions and a change outbox. Input is an array of up to 100 commands of the forms below. Accounts and receipt IDs are lowercase ASCII words. Initially every balance is zero; the receipt table, transaction stack and outbox are empty. Return [log,outbox] with one log result per command. Use these rules in command order:\n- [\"balance\",account] always logs the current integer balance, including tentative writes, even inside a failed frame.\n- [\"begin\"] opens a nested or outermost frame and logs \"ok\". New frames see all current balances and receipts.\n- [\"post\",id,account,delta] uses a nonzero integer delta from -100 to 100. Look up id first. If already recorded for exactly this account and delta, log \"repeat\" without writing. Any other reuse logs \"conflict\". For a new id, if the resulting balance would be negative, log \"overdrawn\". Otherwise apply the delta, record the id and payload, and log \"ok\".\n- A conflict or overdraft makes no write and marks only the innermost frame failed. Until it closes, any begin or post just logs \"blocked\". Earlier writes remain visible until rollback.\n- [\"abort\"] or [\"commit\"] closes just the innermost frame. Abort, or commit on a failed frame, restores all balances and receipts to the frame's entry state, discards that frame's changes and logs \"rolled\". A healthy commit logs \"ok\". Inner commits fold into their parent, so the parent can still roll them back. A healthy outermost commit makes balances and receipts permanent and appends events to the outbox as below.\n- With no frame open, post, abort and commit log \"outside\" without effects. At end of input discard any uncommitted work without further log entries or events.\nFor each healthy outermost commit, append [account,old,new] once per account whose final balance differs from its balance at outermost begin. Order by the first successful writing post to each account in that transaction, including committed children in execution order but excluding any rolled-back work and repeats. Net-zero accounts emit no event, but their successful receipts still persist.\n\nDefective program:\n\nimport json\nimport sys\n\n\ndef replay(commands):\n    balances = {}\n    receipts = {}\n    frames = []\n    log = []\n    events = []\n    for op, *args in commands:\n        if op == \"balance\":\n            log.append(balances.get(args[0], 0))\n        elif op == \"begin\":\n            if frames and frames[-1][\"failed\"]:\n                log.append(\"blocked\")\n                continue\n            frames.append({\"before\": balances.copy(), \"ids\": receipts,\n                           \"touched\": {}, \"failed\": False})\n            log.append(\"ok\")\n        elif not frames:\n            log.append(\"outside\")\n        elif op == \"post\":\n            frame = frames[-1]\n            receipt, account, delta = args\n            if frame[\"failed\"]:\n                log.append(\"blocked\")\n            elif receipt in receipts:\n                if receipts[receipt] == (account, delta):\n                    log.append(\"repeat\")\n                else:\n                    frame[\"failed\"] = True\n                    log.append(\"conflict\")\n            elif balances.get(account, 0) + delta < 0:\n                frame[\"failed\"] = True\n                log.append(\"overdrawn\")\n            else:\n                balances[account] = balances.get(account, 0) + delta\n                receipts[receipt] = (account, delta)\n                frame[\"touched\"][account] = None\n                log.append(\"ok\")\n        else:\n            frame = frames.pop()\n            if op == \"abort\" or frame[\"failed\"]:\n                if frames and frame[\"failed\"]:\n                    frames[-1][\"failed\"] = True\n                balances = frame[\"before\"]\n                receipts = frame[\"ids\"]\n                log.append(\"rolled\")\n            elif frames:\n                frames[-1][\"touched\"] = {**frame[\"touched\"], **frames[-1][\"touched\"]}\n                log.append(\"ok\")\n            else:\n                for account in frame[\"touched\"]:\n                    old = frame[\"before\"].get(account, 0)\n                    if balances[account] != old:\n                        events.append([account, old, balances[account]])\n                log.append(\"ok\")\n    return [log, events]\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n",
+    "design": {
+      "skills": "Repair nested transaction isolation, idempotent posting and commit-time change publication.",
+      "rationale": "Rollback must rewind receipts as well as balances, while child commit must preserve both first-touch ordering and the ability to undo that work in an ancestor.",
+      "risk": "The first error poisons only its own frame. Net-zero changes retain committed receipt IDs, but repeated posts do not count as first touches."
+    },
+    "source_file": "main.py",
+    "compile": null,
+    "run": [
+      "python3",
+      "{source}"
+    ],
+    "reference": "benchmarks/python/ledger-outbox/reference.py",
+    "vectors": "benchmarks/python/ledger-outbox/vectors.json",
+    "comparison": "jsonl",
+    "mutations": [
+      {
+        "description": "Retain rolled-back receipt IDs.",
+        "find": "\"ids\": receipts.copy()",
+        "replace": "\"ids\": receipts",
+        "case": 2
+      },
+      {
+        "description": "Poison the parent after a child failure.",
+        "find": "balances = frame[\"before\"]",
+        "replace": "if frames and frame[\"failed\"]:\n                    frames[-1][\"failed\"] = True\n                balances = frame[\"before\"]",
+        "case": 2
+      },
+      {
+        "description": "Order child edits before earlier parent changes.",
+        "find": "frames[-1][\"touched\"].update(frame[\"touched\"])",
+        "replace": "frames[-1][\"touched\"] = {**frame[\"touched\"], **frames[-1][\"touched\"]}",
+        "case": 3
+      },
+      {
+        "description": "Publish accounts whose writes cancel out.",
+        "find": "if balances[account] != old:",
+        "replace": "if account in balances:",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 256,
+      "output_bytes": 65536
+    }
+  }
+]

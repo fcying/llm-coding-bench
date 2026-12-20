@@ -1,0 +1,626 @@
+[
+  {
+    "id": "typescript-event-tag",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "code_generation",
+    "difficulty": "easy",
+    "kind": "coding",
+    "design": {
+      "skills": "Narrow JSON values and format a typed tag.",
+      "rationale": "A stateless smoke task with a small closed vocabulary and one range.",
+      "risk": "Coercive comparisons can accept numeric strings or array levels. Both are invalid even when their text matches."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nBuild a log tag. Input can be any JSON value (at most 512 ASCII bytes, numbers within +/-10000 with at most two decimal places). For an object with level exactly one of the strings \"info\", \"warn\", \"error\" and id an integer number from 0 through 9999, output a string: uppercase level, a colon and the id in decimal without padding. Ignore extra fields. For all other inputs output JSON null; do not coerce types.",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/event-tag/reference.ts",
+    "vectors": "benchmarks/typescript/event-tag/vectors.json",
+    "mutations": [
+      {
+        "description": "Reject zero as absent.",
+        "find": "id < 0",
+        "replace": "id <= 0",
+        "case": 1
+      },
+      {
+        "description": "Accept fractional identifiers within range.",
+        "find": "!Number.isInteger(id)",
+        "replace": "!Number.isFinite(id)",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-webhook-window",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "code_generation",
+    "difficulty": "medium",
+    "kind": "coding",
+    "design": {
+      "skills": "Partition admission history, enforce rolling quotas and suppress replays.",
+      "rationale": "Time, key identity and decision precedence interact without asynchronous scheduling.",
+      "risk": "Fixed time buckets or delimiter-joined keys may look correct on isolated tenants. Tests cross boundaries and include colliding key fragments."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nImplement admission control for incoming webhooks. Input is {\"limit\":L,\"span\":W,\"events\":[[time,tenant,id],...]}. L and W are integers in [1,100]. Up to 100 events have nondecreasing integer times in [0,1000000]; use input order even at equal times. Tenant and id are case-sensitive strings of 1-20 printable ASCII characters each, including possible punctuation. The same id in another tenant is independent.\n\nStart with no admissions. For each event at t consider only previously accepted events for its tenant with time strictly greater than t-W. If that window already contains the id, report \"duplicate\" even when full. Otherwise if it contains at least L events, report \"busy\". Otherwise accept and report \"ok\". Neither rejection consumes quota, reserves an id nor refreshes an admission. Output the array of reports in input order.",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/webhook-window/reference.ts",
+    "vectors": "benchmarks/typescript/webhook-window/vectors.json",
+    "mutations": [
+      {
+        "description": "Keep an event at the left boundary.",
+        "find": "e[0] > time - q.span",
+        "replace": "e[0] >= time - q.span",
+        "case": 2
+      },
+      {
+        "description": "Check tenant quota before replay detection.",
+        "find": "    if (recent.some(e => e[2] === id)) return \"duplicate\";\n    if (recent.length >= q.limit) return \"busy\";",
+        "replace": "    if (recent.length >= q.limit) return \"busy\";\n    if (recent.some(e => e[2] === id)) return \"duplicate\";",
+        "case": 2
+      },
+      {
+        "description": "Let a duplicate extend its reservation.",
+        "find": "if (recent.some(e => e[2] === id)) return \"duplicate\";",
+        "replace": "const prior = recent.find(e => e[2] === id);\n    if (prior) { prior[0] = time; return \"duplicate\"; }",
+        "case": 2
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-single-flight",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "code_generation",
+    "difficulty": "expert",
+    "kind": "coding",
+    "design": {
+      "skills": "Track shared in-flight work, subscriber order and cancellation across job generations.",
+      "rationale": "Logical ownership can end before physical slot release. The same client and key can both be reused during that gap.",
+      "risk": "Only the trace is observable. Terminal events for queued jobs and new joins after stale completion expose otherwise hidden state corruption."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nSimulate a bounded single-flight loader from explicit events. Input is {\"slots\":N,\"events\":[...]}, N an integer 1-8. There are at most 100 events. Client IDs c and resource keys k are case-sensitive strings of 1-12 ASCII letters. Ticket numbers t are integers 0-99. Process the events in order from empty state, using no timers. Output one flat chronological array of trace rows.\n\n* [\"get\",c,k]: ignore if c is already waiting for anything. Otherwise join the current job for k (queued or running), or enqueue a new job with ticket equal to this event's zero-based index in events. Keep subscribers in join order. Tickets and queue positions survive even if the first subscriber leaves while others remain.\n* [\"cancel\",c]: remove this subscriber if waiting, silently. If that empties a job, detach it from its key immediately. Drop an empty queued job. For an empty running job emit [\"abort\",t]; it still occupies a slot until a terminal event for t. A new job for that key need not wait for the old one if a slot is free. Clients may be reused as soon as removed.\n* [\"ok\",t] or [\"error\",t]: only affects a currently running ticket, including one awaiting abort completion. Free its slot. For a non-aborted job detach it from the key, release all its clients and emit [status,t,c] for each in join order, status being \"ok\" or \"error\" as received. An aborted job has no further effect beyond freeing its slot. Ignore unknown, queued and already completed tickets.\n\nAfter each event and its emissions, fill free slots from the queue in job creation order, emitting [\"start\",t,k] per launch. No other emissions, retries, caching or implicit completions at end of input.",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/single-flight/reference.ts",
+    "vectors": "benchmarks/typescript/single-flight/vectors.json",
+    "mutations": [
+      {
+        "description": "Free a slot on abort instead of on completion.",
+        "find": "if (running.has(job.ticket))",
+        "replace": "if (running.delete(job.ticket))",
+        "case": 2
+      },
+      {
+        "description": "Let late settlement detach the replacement for the same key.",
+        "find": "if (job.clients.size) active.delete(job.key);",
+        "replace": "active.delete(job.key);",
+        "case": 3
+      },
+      {
+        "description": "Check only for a live key, launching an abandoned job when its replacement is queued.",
+        "find": "if (!next.clients.size) continue;",
+        "replace": "if (!active.has(next.key)) continue;",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-price-fallback",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "bugfix",
+    "difficulty": "medium",
+    "kind": "coding",
+    "design": {
+      "skills": "Separate promise failure from legitimate empty results and isolate per-item errors.",
+      "rationale": "Independent lookups mix immediate exceptions, rejections and falsy success values.",
+      "risk": "Only resolved values and their provenance are graded, not internal concurrency. Both failure modes occur in each position."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nRepair a batch price lookup. Each line is an array of up to 80 [primary,backup] pairs. Each response script is a price (integer 0-100000), null (definitive absence), \"throw\" (synchronous exception) or \"reject\" (promise rejection). For each pair independently, attempt the primary. Only on exception or rejection, attempt the backup once. A resolved null is not a failure. Output one array of results in pair order. Each result is [source,value], source \"primary\" or \"backup\" and value the resolved number or null. If both attempts fail use [\"failed\",null]. Failures must not lose other results or stop later lines.\n\nFix the program below, preserving existing correct behavior. Return the entire corrected file.\n\ndeclare function require(name: string): { readFileSync(fd: number, encoding: string): string };\nconst input = require(\"fs\").readFileSync(0, \"utf8\");\n\ntype Reply = number | null | \"throw\" | \"reject\";\n\nfunction fetchPrice(reply: Reply): Promise<number | null> {\n  if (reply === \"throw\") throw new Error(\"offline\");\n  if (reply === \"reject\") return Promise.reject(new Error(\"timeout\"));\n  return Promise.resolve(reply);\n}\n\nasync function solve(pairs: [Reply, Reply][]) {\n  const results: unknown[] = [];\n  for (const [primary, backup] of pairs) {\n    try {\n      const value = await fetchPrice(primary).catch(() => null);\n      if (value) results.push([\"primary\", value]);\n      else results.push([\"backup\", await fetchPrice(backup)]);\n    } catch {\n      results.push([\"failed\", null]);\n    }\n  }\n  return results;\n}\n\nasync function main(): Promise<void> {\n  for (const line of input.split(\"\\n\")) {\n    if (line !== \"\") console.log(JSON.stringify(await solve(JSON.parse(line))));\n  }\n}\nvoid main();\n",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/price-fallback/reference.ts",
+    "vectors": "benchmarks/typescript/price-fallback/vectors.json",
+    "mutations": [
+      {
+        "description": "Treat fulfilled misses as transient errors.",
+        "find": "return [\"primary\", await fetchPrice(primary)];",
+        "replace": "const price = await fetchPrice(primary);\n      if (price === null) throw new Error(\"missing\");\n      return [\"primary\", price];",
+        "case": 2
+      },
+      {
+        "description": "Skip fallback for synchronous exceptions.",
+        "find": "return [\"primary\", await fetchPrice(primary)];",
+        "replace": "let pending: Promise<number | null>;\n      try { pending = fetchPrice(primary); } catch { return [\"failed\", null]; }\n      return [\"primary\", await pending];",
+        "case": 3
+      },
+      {
+        "description": "Lose backup provenance when returning a successful retry.",
+        "find": "return [\"backup\", await fetchPrice(backup)];",
+        "replace": "return [\"primary\", await fetchPrice(backup)];",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-edit-batches",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "bugfix",
+    "difficulty": "hard",
+    "kind": "coding",
+    "design": {
+      "skills": "Repair transactional edits, rollback and ownership of nested state.",
+      "rationale": "A shallow draft can corrupt committed state, sibling lists and previously returned snapshots through separate paths.",
+      "risk": "Final state alone misses snapshot corruption. Cases revisit unchanged lists after failure and exercise clone targets within the same batch."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nRepair an editor's atomic batches. Input is an array of at most 12 batches, each an array of commands, at most 40 commands in total. Inputs are chosen so the required compact output for all lines together fits in 12 KiB. Start each line with an empty collection of named lists of integers. Names are case-sensitive strings of 1-12 ASCII letters or underscores. Values are integers in [-100,100]. Commands always have these shapes:\n\n[\"new\",name] creates an empty list, requiring an unused name.\n[\"clone\",source,dest] copies the current contents of an existing list to an unused name. Lists must evolve independently.\n[\"push\",name,value] appends to an existing list.\n[\"pop\",name,value] requires an existing nonempty list with that last value and removes that value.\n[\"drop\",name] deletes an existing list, freeing the name.\n\nCommands see earlier changes in the same batch. On the first unmet requirement, discard the entire batch and skip its remaining commands. Otherwise commit the whole batch. Output an array with one [failure,lists] snapshot per batch, including empty and failed batches. failure is null on commit or the zero-based failing command index within that batch. lists is the post-batch array of [name,values] pairs sorted by ascending ASCII name, including empty lists. Later changes must not affect previous snapshots.\n\nFix the program below, preserving existing correct behavior. Return the entire corrected file.\n\ndeclare function require(name: string): { readFileSync(fd: number, encoding: string): string };\nconst input = require(\"fs\").readFileSync(0, \"utf8\");\n\ntype Edit = [\"new\", string] | [\"drop\", string] | [\"clone\", string, string]\n  | [\"push\", string, number] | [\"pop\", string, number];\ntype Lists = Map<string, number[]>;\n\nfunction apply(lists: Lists, edit: Edit): boolean {\n  const name = edit[1];\n  const list = lists.get(name);\n  switch (edit[0]) {\n    case \"new\":\n      if (list) return false;\n      lists.set(name, []);\n      return true;\n    case \"drop\":\n      return lists.delete(name);\n    case \"clone\":\n      if (!list || lists.has(edit[2])) return false;\n      lists.set(edit[2], list);\n      return true;\n    case \"push\":\n      if (!list) return false;\n      list.push(edit[2]);\n      return true;\n    case \"pop\":\n      return list !== undefined && list.pop() === edit[2];\n  }\n}\n\nfunction solve(batches: Edit[][]) {\n  let current: Lists = new Map();\n  return batches.map(batch => {\n    const draft = new Map(current);\n    const failed = batch.findIndex(edit => !apply(draft, edit));\n    if (failed === -1) current = draft;\n    const snapshot = Array.from(current.keys()).sort().map(k => [k, current.get(k)]);\n    return [failed === -1 ? null : failed, snapshot];\n  });\n}\n\nfor (const line of input.split(\"\\n\")) {\n  if (line !== \"\") console.log(JSON.stringify(solve(JSON.parse(line))));\n}\n",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/edit-batches/reference.ts",
+    "vectors": "benchmarks/typescript/edit-batches/vectors.json",
+    "mutations": [
+      {
+        "description": "Reuse live collection as the draft, leaking partial writes.",
+        "find": "const draft = new Map(current);",
+        "replace": "const draft = current;",
+        "case": 2
+      },
+      {
+        "description": "Copy only the name, not the existing contents.",
+        "find": "lists.set(edit[2], list);",
+        "replace": "lists.set(edit[2], []);",
+        "case": 3
+      },
+      {
+        "description": "Forget to reject an occupied clone target.",
+        "find": "if (!list || lists.has(edit[2]))",
+        "replace": "if (!list)",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-staged-install",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "bugfix",
+    "difficulty": "expert",
+    "kind": "coding",
+    "design": {
+      "skills": "Repair promise aggregation, partial failure recovery and dependency-aware compensation.",
+      "rationale": "Failure isolation and deterministic reporting interact with graph reachability, shared resources and cleanup order.",
+      "risk": "Only observable scheduling and outcomes are graded. Forward references distinguish configuration order from installation order; mixed failure modes exercise both phases."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nRepair the staged installer. Each input is an array of at most 50 records shaped {\"id\":s,\"needs\":[...],\"keep\":boolean,\"install\":r,\"undo\":r}. IDs are distinct case-sensitive strings of 1-12 ASCII letters. Each needs array lists distinct IDs in the input (possibly forward references, self edges or cycles). Each r is a script: \"ok\" fulfills, \"throw\" throws immediately, \"reject\" returns a rejected promise. A failed install creates nothing.\n\nStart with nothing installed. In each wave, select ALL unattempted records whose prerequisites succeeded in strictly earlier waves, in input order. Attempt each once, collecting every outcome even if peers fail. Finish the wave before picking the next. Continue until no more can start; failures do not stop independent branches. Remaining unattempted records are blocked.\n\nA successful record marked keep is a retained root. Also retain every direct and transitive prerequisite of each such root, even when shared with a failed branch. No other successes should be kept. Attempt undo exactly once for each unwanted success in reverse installation order (last wave first, reverse input order within each wave). Continue through undo failures without changing the cleanup plan. Never undo blocked or failed installs.\n\nOutput {\"waves\":W,\"blocked\":B,\"retained\":R,\"cleanup\":C}. W is an array of nonempty waves of [id,successBoolean] pairs in the order specified (not settlement order). B and R are ID arrays in original input order. C is the array of [id,undoSuccessBoolean] pairs in undo order. Failed undos do not count as retention. There is no implicit retry.\n\nFix the program below, preserving existing correct behavior. Return the entire corrected file.\n\ndeclare function require(name: string): { readFileSync(fd: number, encoding: string): string };\nconst input = require(\"fs\").readFileSync(0, \"utf8\");\n\ntype Script = \"ok\" | \"throw\" | \"reject\";\ntype Unit = {id: string; needs: string[]; keep: boolean; install: Script; undo: Script};\ntype Outcome = [string, boolean];\n\nfunction run(script: Script): Promise<void> {\n  if (script === \"throw\") throw new Error(\"bad request\");\n  if (script === \"reject\") return Promise.reject(new Error(\"remote failure\"));\n  return Promise.resolve();\n}\n\nasync function attempt(script: Script): Promise<boolean> {\n  try {\n    return run(script).then(() => true);\n  } catch {\n    return false;\n  }\n}\n\nasync function solve(units: Unit[]) {\n  const pending = new Set(units);\n  const installed = new Map<string, Unit>();\n  const waves: Outcome[][] = [];\n  while (pending.size) {\n    const ready = [...pending].filter(u => u.needs.every(id => installed.has(id)));\n    if (!ready.length) break;\n    const wave: Outcome[] = [];\n    await Promise.all(ready.map(async unit => {\n      pending.delete(unit);\n      const ok = await attempt(unit.install);\n      if (ok) installed.set(unit.id, unit);\n      wave.push([unit.id, ok]);\n    }));\n    waves.push(wave);\n    if (wave.some(([, ok]) => !ok)) break;\n  }\n\n  const live = new Set<string>();\n  for (const unit of installed.values()) {\n    if (unit.keep) {\n      live.add(unit.id);\n      unit.needs.forEach(id => live.add(id));\n    }\n  }\n  const cleanup: Outcome[] = [];\n  for (const unit of [...installed.values()].reverse()) {\n    if (live.has(unit.id)) continue;\n    const ok = await attempt(unit.undo);\n    cleanup.push([unit.id, ok]);\n    if (!ok) break;\n  }\n  const blocked = [...pending].map(u => u.id);\n  return {waves, blocked, retained: [...live], cleanup};\n}\n\nasync function main(): Promise<void> {\n  for (const line of input.split(\"\\n\")) {\n    if (line !== \"\") console.log(JSON.stringify(await solve(JSON.parse(line))));\n  }\n}\nvoid main();\n",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/staged-install/reference.ts",
+    "vectors": "benchmarks/typescript/staged-install/vectors.json",
+    "mutations": [
+      {
+        "description": "Retain only immediate dependencies of roots.",
+        "find": "installed.get(id)!.needs.forEach(retain);",
+        "replace": "installed.get(id)!.needs.forEach(dep => live.add(dep));",
+        "case": 2
+      },
+      {
+        "description": "Stop scheduling independent work after a failed wave.",
+        "find": "waves.push(wave);",
+        "replace": "waves.push(wave);\n    if (results.includes(false)) break;",
+        "case": 3
+      },
+      {
+        "description": "Undo in reverse configuration order instead of reverse wave order.",
+        "find": "[...installed.values()].reverse()",
+        "replace": "units.filter(u => installed.has(u.id)).reverse()",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-review-cache",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "design": {
+      "skills": "Review async cache lifetimes, promise identity, expiry and rejection semantics.",
+      "rationale": "The identity guard protects writes but not finalization. An old finalizer can erase a replacement, an expired hit masks rejection and the start timestamp shortens freshness.",
+      "risk": "Assumes native promises and no synchronous re-entry. The cached record is truthy at zero, read wrappers are not compared and finally preserves the original outcome."
+    },
+    "prompt": "Review this TypeScript read-through price cache. load returns a fresh native promise, fulfilling with any nonnegative integer price (including zero) or rejecting. now returns monotone integer ticks; ttl is positive and sums are safe integers. Both dependencies are non-reentrant and never throw synchronously. Calls for different keys are independent.\n\nCache each success for ttl ticks measured from the success handler's execution, excluding the expiry instant. On a miss, reads for the same key must share one in-progress load until its cleanup; they need not return identical promises. All joined callers must get the load result, including any rejection, and a failed attempt must allow retry. invalidate removes the value and detaches any current load. Existing callers still get that outcome, but the detached operation must not affect later entries or loads. External calls may interleave while promises are pending.\n\nSelect all and only the real contract violations below. Return exactly one JSON object {\"selected_ids\":[\"ID\",...]}, with candidate IDs in any order, no duplicates, no extra keys or prose.\n\nclass Prices {\n  private values = new Map<string, {price: number; until: number}>();\n  private pending = new Map<string, Promise<number>>();\n\n  constructor(private load: (key: string) => Promise<number>,\n              private now: () => number, private ttl: number) {}\n\n  invalidate(key: string): void {\n    this.values.delete(key);\n    this.pending.delete(key);\n  }\n\n  async read(key: string): Promise<number> {\n    const cached = this.values.get(key);\n    const start = this.now();\n    if (cached && cached.until > start) return cached.price;\n    const shared = this.pending.get(key);\n    if (shared) return shared;\n\n    const task: Promise<number> = this.load(key).then(price => {\n      if (this.pending.get(key) === task) {\n        this.values.set(key, {price, until: start + this.ttl});\n      }\n      return price;\n    }, error => {\n      if (cached) return cached.price;\n      throw error;\n    }).finally(() => this.pending.delete(key));\n    this.pending.set(key, task);\n    return task;\n  }\n}\n\nCandidates:\nA: A detached success can write its old price over a newer cached price when its handler runs after the newer load completes.\nB: A rejected refresh can fulfill waiting reads with an expired price instead of rejecting.\nC: A slow successful request can leave a newly written entry already expired at the time of insertion.\nD: Returning the task from an async method wraps the promise, so an ordinary successful load can fail the identity check even without invalidation.\nE: Cleanup of an invalidated request can cause two loads started after invalidation to overlap for the same key.\nF: A false return from Map.delete in the finalizer can turn a detached successful read into a boolean result.\nG: A fulfilled zero price can be treated as a cache miss on a later read inside the freshness interval because of the truthiness guard.",
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "A detached success can write its old price over a newer cached price when its handler runs after the newer load completes."
+        },
+        {
+          "id": "B",
+          "description": "A rejected refresh can fulfill waiting reads with an expired price instead of rejecting."
+        },
+        {
+          "id": "C",
+          "description": "A slow successful request can leave a newly written entry already expired at the time of insertion."
+        },
+        {
+          "id": "D",
+          "description": "Returning the task from an async method wraps the promise, so an ordinary successful load can fail the identity check even without invalidation."
+        },
+        {
+          "id": "E",
+          "description": "Cleanup of an invalidated request can cause two loads started after invalidation to overlap for the same key."
+        },
+        {
+          "id": "F",
+          "description": "A false return from Map.delete in the finalizer can turn a detached successful read into a boolean result."
+        },
+        {
+          "id": "G",
+          "description": "A fulfilled zero price can be treated as a cache miss on a later read inside the freshness interval because of the truthiness guard."
+        }
+      ],
+      "answer_ids": [
+        "B",
+        "C",
+        "E"
+      ],
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "B",
+            "C"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "C",
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "C",
+            "D",
+            "E"
+          ]
+        }
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      }
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "typescript-review-dispatch",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "design": {
+      "skills": "Review registration ownership, reentrant delivery and error handling.",
+      "rationale": "Removal by function confuses IDs, once is released after awaiting rather than claimed before invocation, and the truthiness check loses falsy failures.",
+      "risk": "Map expansion snapshots additions but the membership test respects removals. The try covers both call and await, with finally on either failure path."
+    },
+    "prompt": "Review this TypeScript event dispatcher. Each on creates an independent registration even for the same callback. The returned disposer must remove only that registration and be safe to call repeatedly. IDs remain safe integers. A send takes the registrations present at entry, visits them in registration order, skips those since removed, and awaits each started callback before starting another in that send. A once registration must be invoked at most once globally, including overlapping or nested sends. A callback may add or remove registrations, start another send, throw synchronously, or return a native promise. All promises eventually settle. Throws and rejections (with any JS value) must be collected as failed registration IDs in invocation order without stopping delivery.\n\nSelect all and only the real contract violations below. Return exactly one JSON object {\"selected_ids\":[\"ID\",...]}, with candidate IDs in any order, no duplicates, no extra keys or prose.\n\ntype Handler = (value: string) => Promise<void>;\nclass Dispatch {\n  private next = 0;\n  private listeners = new Map<number, {fn: Handler; once: boolean}>();\n\n  on(fn: Handler, once = false): () => void {\n    const id = this.next++;\n    this.listeners.set(id, {fn, once});\n    return () => {\n      for (const [k, entry] of this.listeners) {\n        if (entry.fn === fn) this.listeners.delete(k);\n      }\n    };\n  }\n\n  async send(value: string): Promise<number[]> {\n    const failed: number[] = [];\n    for (const [id, entry] of [...this.listeners]) {\n      if (!this.listeners.has(id)) continue;\n      try {\n        await entry.fn(value);\n      } catch (reason) {\n        if (reason) failed.push(id);\n      } finally {\n        if (entry.once) this.listeners.delete(id);\n      }\n    }\n    return failed;\n  }\n}\n\nCandidates:\nA: Another send can invoke a once registration again while its first invocation is pending.\nB: If a previous handler removes a later registration without re-registering it, the copied entries can still dispatch that removed registration.\nC: A callback added while the first callback is awaited can be visited by the outer send because Map iteration observes insertions.\nD: A callback that rejects with an empty string can be missing from the failed IDs.\nE: A rejection from a once handler can bypass the removal in finally, leaving it registered for a later send.\nF: Calling an old disposer after subscribing the same function again can remove the new registration.\nG: A synchronous throw during callback invocation can escape the send because the catch handles only awaited promise failures.",
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "Another send can invoke a once registration again while its first invocation is pending."
+        },
+        {
+          "id": "B",
+          "description": "If a previous handler removes a later registration without re-registering it, the copied entries can still dispatch that removed registration."
+        },
+        {
+          "id": "C",
+          "description": "A callback added while the first callback is awaited can be visited by the outer send because Map iteration observes insertions."
+        },
+        {
+          "id": "D",
+          "description": "A callback that rejects with an empty string can be missing from the failed IDs."
+        },
+        {
+          "id": "E",
+          "description": "A rejection from a once handler can bypass the removal in finally, leaving it registered for a later send."
+        },
+        {
+          "id": "F",
+          "description": "Calling an old disposer after subscribing the same function again can remove the new registration."
+        },
+        {
+          "id": "G",
+          "description": "A synchronous throw during callback invocation can escape the send because the catch handles only awaited promise failures."
+        }
+      ],
+      "answer_ids": [
+        "A",
+        "D",
+        "F"
+      ],
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "A",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "D",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "C",
+            "D",
+            "F"
+          ]
+        }
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      }
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "typescript-client-config",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "instruction_following",
+    "difficulty": "medium",
+    "kind": "coding",
+    "design": {
+      "skills": "Maintain legacy input and output shapes while validating a new schema.",
+      "rationale": "Field precedence, null semantics and validation order must agree across two representations.",
+      "risk": "Testing only successful objects misses shadowed invalid fields, ambiguous nulls and the distinction between bad scalar and bad field."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nUpgrade a client-config adapter without changing its wire format. Input is an array of at most 50 arbitrary JSON values (at most 8192 ASCII bytes total; numbers in [-100000,100000] with at most two decimal places). Output an array with one result per item, preserving order and duplicates. Do not coerce types. Unknown fields are ignored. Apply these rules in order, reporting only the first error per item:\n\n1. A legacy integer number in [0,60] means seconds, with retries enabled. Any other non-object, including null or an array, yields [\"error\",\"shape\"].\n2. For an object, if timeoutMs is present use it exclusively, even when null or invalid. Otherwise use seconds if present. Either chosen field set to null disables the timeout (0 ms). A non-null field must be an integer number in [0,60000] for timeoutMs or [0,60] for seconds; otherwise yield [\"error\",\"timeout\"]. If neither field is present use 5000 ms.\n3. Object field retry, if present, must be boolean or yield [\"error\",\"retry\"]. Default true. This setting is independent of timeout.\n\nFor every valid item emit exactly [\"ok\",milliseconds,retryBoolean], converting seconds to milliseconds. Preserve explicit zero and false.",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/client-config/reference.ts",
+    "vectors": "benchmarks/typescript/client-config/vectors.json",
+    "mutations": [
+      {
+        "description": "Choose fields by value rather than presence.",
+        "find": "const modern = \"timeoutMs\" in obj;",
+        "replace": "const modern = obj.timeoutMs != null;",
+        "case": 2
+      },
+      {
+        "description": "Restore the retry default over an explicit opt-out.",
+        "find": "obj.retry ?? true",
+        "replace": "obj.retry || true",
+        "case": 1
+      },
+      {
+        "description": "Treat null retry like a missing property.",
+        "find": "\"retry\" in obj &&",
+        "replace": "obj.retry != null &&",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  },
+  {
+    "id": "typescript-chunk-frames",
+    "version": "1.0.0",
+    "language": "TypeScript",
+    "category": "instruction_following",
+    "difficulty": "hard",
+    "kind": "coding",
+    "design": {
+      "skills": "Preserve a chunk-indexed wire interface while streaming escapes and recovering from corrupt frames.",
+      "rationale": "Chunk boundaries, frame boundaries and error recovery are independent, with a separate end-of-stream outcome.",
+      "risk": "Whole-stream decoding alone cannot determine the required reporting batches. Invalid frames include escaped delimiters; incomplete ones take truncation priority."
+    },
+    "comparison": "jsonl",
+    "prompt": "Return only a complete main.ts without Markdown. Use Node.js built-ins only; tsc --strict --target ES2020 --module commonjs, no @types/node (declare any Node globals you need). Read UTF-8 stdin as zero or more LF-terminated lines, one valid JSON value per line. Handle lines independently. For each in order write one compact JSON value (no whitespace outside strings) followed by LF, nothing else. Empty stdin produces empty stdout.\n\nExtend a legacy telemetry decoder to chunked delivery. Input is an array of up to 100 strings (chunks), together at most 1000 printable ASCII characters. Empty chunks are valid. Chunks form one stream per line. Preserve the existing per-chunk interface: output an array of arrays, one array of reports for each chunk (even if empty), then one extra array for end of stream.\n\nAn unescaped ~ terminates a frame. Report it in the chunk containing that terminator. Decode !! as one literal ! and !~ as one literal ~. A ! consumes exactly the following character, even across chunks. Any other escape invalidates the current frame. All other characters are literal, including spaces. More than 8 decoded characters also invalidates a frame. Invalid frames must still respect escapes when looking for the next terminator. Start a fresh frame after every terminator.\n\nEach terminated valid frame, including an empty one, emits [\"data\",decodedString]. Each terminated invalid frame emits just [\"error\"]. Keep stream order and emit nothing early. The extra end array contains a single [\"truncated\"] report if there are any characters since the last terminator (or since stream start if none), even for invalid frames or dangling escapes; otherwise it is empty.",
+    "source_file": "main.ts",
+    "compile": [
+      "tsc",
+      "--strict",
+      "--target",
+      "ES2020",
+      "--module",
+      "commonjs",
+      "--outDir",
+      "{workspace}",
+      "{source}"
+    ],
+    "run": [
+      "node",
+      "{workspace}/main.js"
+    ],
+    "reference": "benchmarks/typescript/chunk-frames/reference.ts",
+    "vectors": "benchmarks/typescript/chunk-frames/vectors.json",
+    "mutations": [
+      {
+        "description": "Reset the escape state at each chunk boundary.",
+        "find": "const batch: string[][] = [];",
+        "replace": "escaped = false;\n    const batch: string[][] = [];",
+        "case": 2
+      },
+      {
+        "description": "Resynchronize on escaped terminators inside a bad frame.",
+        "find": "if (escaped) {",
+        "replace": "if (escaped && !(invalid && ch === \"~\")) {",
+        "case": 3
+      },
+      {
+        "description": "Count the eighth character as overflow.",
+        "find": "data.length === 8",
+        "replace": "data.length === 7",
+        "case": 2
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 16384
+    }
+  }
+]

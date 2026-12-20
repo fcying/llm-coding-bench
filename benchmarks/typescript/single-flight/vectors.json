@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "{\"slots\":1,\"events\":[]}\n{\"slots\":2,\"events\":[[\"get\",\"a\",\"img\"],[\"get\",\"b\",\"img\"],[\"get\",\"a\",\"font\"],[\"get\",\"c\",\"font\"],[\"error\",0],[\"ok\",3],[\"get\",\"a\",\"img\"]]}\n",
+      "expected": "[]\n[[\"start\",0,\"img\"],[\"start\",3,\"font\"],[\"error\",0,\"a\"],[\"error\",0,\"b\"],[\"ok\",3,\"c\"],[\"start\",6,\"img\"]]\n"
+    },
+    {
+      "input": "{\"slots\":1,\"events\":[[\"get\",\"a\",\"A\"],[\"get\",\"b\",\"B\"],[\"cancel\",\"a\"],[\"get\",\"a\",\"C\"],[\"ok\",1],[\"ok\",0],[\"ok\",0],[\"error\",1],[\"ok\",3]]}\n{\"slots\":1,\"events\":[[\"get\",\"a\",\"K\"],[\"cancel\",\"a\"],[\"get\",\"b\",\"K\"]]}\n",
+      "expected": "[[\"start\",0,\"A\"],[\"abort\",0],[\"start\",1,\"B\"],[\"error\",1,\"b\"],[\"start\",3,\"C\"],[\"ok\",3,\"a\"]]\n[[\"start\",0,\"K\"],[\"abort\",0]]\n"
+    },
+    {
+      "input": "{\"slots\":2,\"events\":[[\"get\",\"a\",\"K\"],[\"cancel\",\"a\"],[\"get\",\"a\",\"K\"],[\"error\",0],[\"get\",\"d\",\"K\"],[\"get\",\"x\",\"X\"],[\"cancel\",\"a\"],[\"get\",\"a\",\"K\"],[\"ok\",2],[\"ok\",5]]}\n",
+      "expected": "[[\"start\",0,\"K\"],[\"abort\",0],[\"start\",2,\"K\"],[\"start\",5,\"X\"],[\"ok\",2,\"d\"],[\"ok\",2,\"a\"],[\"ok\",5,\"x\"]]\n"
+    },
+    {
+      "input": "{\"slots\":1,\"events\":[[\"cancel\",\"z\"],[\"ok\",99],[\"get\",\"a\",\"A\"],[\"get\",\"b\",\"B\"],[\"get\",\"c\",\"C\"],[\"cancel\",\"b\"],[\"get\",\"d\",\"C\"],[\"get\",\"b\",\"B\"],[\"cancel\",\"c\"],[\"error\",2],[\"ok\",4],[\"ok\",7]]}\n{\"slots\":1,\"events\":[[\"get\",\"a\",\"x\"],[\"cancel\",\"a\"],[\"cancel\",\"a\"],[\"get\",\"a\",\"x\"],[\"cancel\",\"a\"],[\"ok\",0]]}\n",
+      "expected": "[[\"start\",2,\"A\"],[\"error\",2,\"a\"],[\"start\",4,\"C\"],[\"ok\",4,\"d\"],[\"start\",7,\"B\"],[\"ok\",7,\"b\"]]\n[[\"start\",0,\"x\"],[\"abort\",0]]\n"
+    },
+    {
+      "input": "{\"slots\":1,\"events\":[[\"get\",\"a\",\"K\"],[\"get\",\"b\",\"Q\"],[\"cancel\",\"b\"],[\"get\",\"c\",\"R\"],[\"ok\",0],[\"error\",3]]}\n",
+      "expected": "[[\"start\",0,\"K\"],[\"ok\",0,\"a\"],[\"start\",3,\"R\"],[\"error\",3,\"c\"]]\n"
+    },
+    {
+      "input": "{\"slots\":1,\"events\":[[\"get\",\"a\",\"K\"],[\"ok\",0],[\"get\",\"a\",\"K\"],[\"ok\",2]]}\n",
+      "expected": "[[\"start\",0,\"K\"],[\"ok\",0,\"a\"],[\"start\",2,\"K\"],[\"ok\",2,\"a\"]]\n"
+    }
+  ]
+}

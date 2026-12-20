@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "SEND a 0\nSEND a 1\nSEND a 2\nACK a 1\nACK a 2\nACK a 0\nACK a 2\nSEND a 0\n",
+      "expected": "NEW 0\nNEW 0\nNEW 0\nOK 0\nOK 0\nOK 3\nOLD 3\nOLD 3\n"
+    },
+    {
+      "input": "ACK z 999\nSEND z 999\nSEND z 999\nACK z 999\nSEND z 999\nACK z 999\nACK z 0\n",
+      "expected": "MISSING 0\nNEW 0\nDUP 0\nOK 0\nDUP 0\nDUP 0\nMISSING 0\n"
+    },
+    {
+      "input": "RESET b\nSEND a 0\nACK a 0\nSEND a 2\nACK a 2\nSEND a 1\nSEND b 0\nRESET a\nACK b 0\nACK a 1\nACK a 2\nSEND a 1\nACK a 1\nSEND a 2\nACK a 2\nRESET a\nSEND a 2\n",
+      "expected": "RESET 0\nNEW 0\nOK 1\nNEW 1\nOK 1\nNEW 1\nNEW 0\nRESET 1\nOK 1\nMISSING 1\nMISSING 1\nNEW 1\nOK 2\nNEW 2\nOK 3\nRESET 3\nOLD 3\n"
+    },
+    {
+      "input": "SEND x 2\nACK x 2\nSEND x 0\nACK x 0\nSEND x 1\nSEND y 1\nACK y 1\nACK x 1\nSEND y 0\nACK y 0\n",
+      "expected": "NEW 0\nOK 0\nNEW 0\nOK 1\nNEW 1\nNEW 0\nOK 0\nOK 3\nNEW 0\nOK 2\n"
+    },
+    {
+      "input": "SEND a 0\nSEND a 1\nACK a 0\nACK a 1\n",
+      "expected": "NEW 0\nNEW 0\nOK 1\nOK 2\n"
+    }
+  ]
+}

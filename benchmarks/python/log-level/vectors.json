@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "INFO:ready\nWARN:disk:low\nWARNING:\nERROR: oops\nDEBUG:x\n",
+      "expected": "INFO\nWARNING\nWARNING\nERROR\nDEBUG\n"
+    },
+    {
+      "input": "\nINFO\n:WARN\nerror:x\n INFO:x\nWARN :\nTRACE:ERROR:\nDEBUG\t:x\nINFO::\n",
+      "expected": "UNKNOWN\nUNKNOWN\nUNKNOWN\nUNKNOWN\nUNKNOWN\nUNKNOWN\nUNKNOWN\nUNKNOWN\nINFO\n"
+    }
+  ]
+}

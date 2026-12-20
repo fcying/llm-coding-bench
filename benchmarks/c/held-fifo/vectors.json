@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "STATE\nTAKE 1\nACK 1\nCANCEL\nPUT ABC\nTAKE 2\nSTATE\nPUT DE\nTAKE 3\nACK 5\nSTATE\n",
+      "expected": "- - 8\nNO\nNO\nOK\nOK\nAB\nAB C 5\nOK\nCDE\nOK\n- - 8\n"
+    },
+    {
+      "input": "PUT ABCDEFGH\nTAKE 5\nPUT Z\nTAKE 4\nACK 6\nSTATE\nTAKE 3\nPUT HI\nSTATE\nACK 8\nPUT ABCDEFGHI\nSTATE\n",
+      "expected": "OK\nABCDE\nNO\nNO\nNO\nABCDE FGH 0\nFGH\nNO\nABCDEFGH - 0\nOK\nNO\n- - 8\n"
+    },
+    {
+      "input": "PUT ABCDEF\nTAKE 2\nTAKE 3\nACK 3\nSTATE\nPUT GHIJK\nSTATE\nTAKE 4\nACK 1\nSTATE\nCANCEL\nSTATE\nTAKE 7\nACK 7\nSTATE\n",
+      "expected": "OK\nAB\nCDE\nOK\nDE F 5\nOK\nDE FGHIJK 0\nFGHI\nOK\nEFGHI JK 1\nOK\n- EFGHIJK 1\nEFGHIJK\nOK\n- - 8\n"
+    },
+    {
+      "input": "PUT ABCD\nTAKE 2\nPUT EF\nCANCEL\nSTATE\nCANCEL\nTAKE 6\nCANCEL\nSTATE\nPUT GHI\nPUT GH\nSTATE\n",
+      "expected": "OK\nAB\nOK\nOK\n- ABCDEF 2\nOK\nABCDEF\nOK\n- ABCDEF 2\nNO\nOK\n- ABCDEFGH 0\n"
+    },
+    {
+      "input": "PUT ABC\nTAKE 1\nACK 1\nSTATE\n",
+      "expected": "OK\nA\nOK\n- BC 6\n"
+    }
+  ]
+}

@@ -1,0 +1,620 @@
+[
+  {
+    "id": "go-health-gate",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "code_generation",
+    "difficulty": "easy",
+    "kind": "coding",
+    "prompt": "Write a complete Go program. Report whether a service is ready. Input has 0 to 100 independent LF-terminated lines, each up to 256 bytes of printable ASCII or tabs. Split each line on runs of spaces and tabs, ignoring leading and trailing separators. Each token must be exactly UP, DOWN or SKIP. Print one status and LF per line, using the first matching rule:\n1. Any unrecognized token: INVALID.\n2. Any DOWN: BLOCKED.\n3. Any UP: READY.\n4. Otherwise (including no tokens): UNKNOWN.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Aggregate readiness probes with explicit status precedence.",
+      "rationale": "A single pass and a small set of statuses suffice for a toolchain check.",
+      "risk": "Early rejection on DOWN can mask malformed probes. Vectors mix both orders and distinguish absent probes from successes."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/health-gate/reference.go",
+    "vectors": "benchmarks/go/health-gate/vectors.json",
+    "mutations": [
+      {
+        "description": "Assume a failing probe settles the status before validation finishes.",
+        "find": "result = \"BLOCKED\"",
+        "replace": "return \"BLOCKED\"",
+        "case": 3
+      },
+      {
+        "description": "Let the last active probe override earlier failures.",
+        "find": "if result == \"UNKNOWN\" {",
+        "replace": "if probe == \"UP\" {",
+        "case": 1
+      },
+      {
+        "description": "Treat an all-skipped batch as healthy.",
+        "find": "case \"SKIP\":",
+        "replace": "case \"SKIP\":\n\t\t\tif result == \"UNKNOWN\" { result = \"READY\" }",
+        "case": 2
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-offset-commit",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "code_generation",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Write a complete Go program. Track offsets for a message consumer. Input is one trace of 0 to 200 LF-terminated ASCII commands. Tokens use single spaces. Each partition p is one lowercase letter and each offset n is a decimal integer 0..999 without leading zeros. Commands have valid syntax, but may refer to missing or obsolete deliveries.\n\nEach partition starts with next uncommitted offset 0 and no deliveries. Process in order:\n- SEND p n: record n as pending and report NEW, unless n is below next (report OLD) or already recorded, even if acknowledged (report DUP).\n- ACK p n: report OLD below next, MISSING if not recorded, DUP if already acknowledged, otherwise mark acknowledged and report OK. Immediately commit and forget the longest gap-free run of acknowledged offsets starting at next, advancing next past it. A missing or pending offset stops the run.\n- RESET p: drop all uncommitted records for this partition, including acknowledged ones. Preserve next. Report RESET. A later ACK always addresses current records.\n\nPrint one line per command: its report, one space, then the affected partition's next offset after processing in decimal, then LF. OLD, MISSING and DUP never change state.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Advance independent consumer checkpoints through out-of-order acknowledgements.",
+      "rationale": "The consumer must distinguish missing, pending, acknowledged and committed offsets while preserving durable progress across a reset.",
+      "risk": "There is no delivery generation in ACK. Cases check both a reset gap and a redelivery so stale offsets cannot be silently retained."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/offset-commit/reference.go",
+    "vectors": "benchmarks/go/offset-commit/vectors.json",
+    "mutations": [
+      {
+        "description": "Commit at most one offset per ACK.",
+        "find": "for p.acks[p.next] {",
+        "replace": "if p.acks[p.next] {",
+        "case": 1
+      },
+      {
+        "description": "Roll back committed offsets along with transient records.",
+        "find": "clear(p.acks)",
+        "replace": "clear(p.acks)\n\t\tp.next = 0",
+        "case": 3
+      },
+      {
+        "description": "Forget that an acknowledged record behind a gap is still recorded.",
+        "find": "if seen {",
+        "replace": "if seen && !acked {",
+        "case": 2
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-worker-drain",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "code_generation",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Write a complete Go program. Replay a keyed worker pool with two slots. Use logical events only; no real time or scheduling assumptions. Input is one trace of 0 to 120 LF-terminated ASCII commands with single spaces. All commands match these forms. IDs and keys are single lowercase letters in separate namespaces. Times are decimal integers 1..100 without leading zeros. Start empty at time 0.\n\n- ADD id key ttl: if this id has ever been accepted, report DUP and change nothing. Otherwise report ADD and enqueue a job ready now, with absolute deadline now+ttl.\n- CANCEL id: for a live job report CANCEL and retire it immediately; otherwise report MISS. Live means queued (even cooling down) or running and not yet retired.\n- TICK delta: report TICK. Jump the clock by delta in one step. Retire all live jobs with deadline <= the new time, in original submission order. Do not simulate intermediate times. No other command changes the clock.\n- END id attempt outcome: worker callback with attempt 1 or 2 and outcome OK or FAIL. If this exact attempt does not currently occupy a slot, report STALE, changing nothing. Otherwise release that slot. If the job was already retired, report DRAIN, ignoring outcome. For a live job, on OK report DONE and retire it; on first-attempt FAIL report RETRY and requeue it with its original priority, key and deadline but not ready until now+2; on second-attempt FAIL report FAILED and retire it.\n\nRetiring a queued job removes it. Retiring a running job by cancellation or timeout requests a stop but leaves its slot AND key occupied until the matching END. A retired job is never live again.\n\nAfter each command, fill free slots one by one. Start the earliest submitted eligible job: queued, ready, and no earlier job for its key still queued or occupying a slot. Skip blocked keys; a cooling head blocks its own key. Number attempts from 1 on start. No automatic callbacks or final flush.\n\nFor each command print one LF-terminated line: its report followed by one token X<id> per timeout from this step, then one token S<id><attempt> per start, in event order. Substitute the fields without angle brackets, separate tokens by one space, and print no placeholders when there are no events.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Schedule keyed work, preserve retry priority and distinguish logical completion from physical worker release.",
+      "rationale": "Cancellation and time jumps change eligibility globally while cooling, obsolete callbacks and draining workers retain different kinds of ownership.",
+      "risk": "Trace replay is deterministic, not a test of scheduler timing. Cases force simultaneous deadlines, reentrant key pressure, late callbacks and skipped retry windows."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/worker-drain/reference.go",
+    "vectors": "benchmarks/go/worker-drain/vectors.json",
+    "mutations": [
+      {
+        "description": "Release the key of a canceled job before the worker drains.",
+        "find": "if j.retired && !j.running {",
+        "replace": "if j.retired {",
+        "case": 2
+      },
+      {
+        "description": "Allow callbacks from the previous attempt to complete the retry.",
+        "find": "!j.running || j.attempt != attempt",
+        "replace": "!j.running",
+        "case": 3
+      },
+      {
+        "description": "Forget per-key FIFO while waiting for retry backoff.",
+        "find": "blocked[j.key] = true",
+        "replace": "blocked[j.key] = j.ready <= p.now",
+        "case": 3
+      },
+      {
+        "description": "Expire only after the deadline.",
+        "find": "item.deadline <= p.now",
+        "replace": "item.deadline < p.now",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-route-snapshots",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "bugfix",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Repair this Go program, preserving its correct behavior. Maintain an ordered failover list per route and named snapshots of the whole routing table. Start with no routes or snapshots. Read one session of 0..120 LF-terminated ASCII commands, each with single spaces and valid syntax. Every route r, backend b and snapshot s is one lowercase letter; the three namespaces are independent.\n\nADD r b appends b, even if duplicated. HEAD r b replaces just the first entry, doing nothing if the route is absent. DROP r removes the entire route if present. SAVE s captures the current table, replacing that snapshot if present. LOAD s replaces the whole live table with the saved contents; if s does not exist it does nothing. Loading does not consume a snapshot. Changes to live data must never affect saved data or vice versa.\n\nOnly SHOW r prints anything: concatenate the current backend letters in order, or print - for an absent route, followed by LF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype table map[string][]string\n\nfunc clone(src table) table {\n\tdst := make(table, len(src))\n\tfor r, backends := range src {\n\t\tdst[r] = backends[:]\n\t}\n\treturn dst\n}\n\nfunc main() {\n\tlive := make(table)\n\tsaved := make(map[string]table)\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\tf := strings.Fields(s.Text())\n\t\tkey := f[1]\n\t\tswitch f[0] {\n\t\tcase \"ADD\":\n\t\t\tlive[key] = append(live[key], f[2])\n\t\tcase \"HEAD\":\n\t\t\tif len(live[key]) != 0 {\n\t\t\t\tlive[key][0] = f[2]\n\t\t\t}\n\t\tcase \"DROP\":\n\t\t\tdelete(live, key)\n\t\tcase \"SAVE\":\n\t\t\tif _, exists := saved[key]; !exists {\n\t\t\t\tsaved[key] = clone(live)\n\t\t\t}\n\t\tcase \"LOAD\":\n\t\t\tif snapshot, ok := saved[key]; ok {\n\t\t\t\tlive = snapshot\n\t\t\t}\n\t\tcase \"SHOW\":\n\t\t\tif len(live[key]) == 0 {\n\t\t\t\tfmt.Println(\"-\")\n\t\t\t} else {\n\t\t\t\tfmt.Println(strings.Join(live[key], \"\"))\n\t\t\t}\n\t\t}\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Preserve map and slice ownership across reusable routing snapshots.",
+      "rationale": "Copying a map alone does not isolate an in-place slice update. Restoring must also leave the original snapshot intact.",
+      "risk": "An append may allocate a new backing array. Tests use HEAD and DROP to expose aliasing independently of allocator behavior."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/route-snapshots/reference.go",
+    "vectors": "benchmarks/go/route-snapshots/vectors.json",
+    "mutations": [
+      {
+        "description": "Retain aliased backend lists when copying the table.",
+        "find": "append([]string(nil), backends...)",
+        "replace": "backends",
+        "case": 2
+      },
+      {
+        "description": "Let edits after LOAD mutate the stored table.",
+        "find": "live = clone(snapshot)",
+        "replace": "live = snapshot",
+        "case": 3
+      },
+      {
+        "description": "Treat loading an empty snapshot like a cache miss.",
+        "find": "saved[key]; ok {",
+        "replace": "saved[key]; ok && len(snapshot) > 0 {",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-frame-recovery",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "bugfix",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Repair this Go program, preserving its correct behavior. Decode an escaped serial stream across chunk boundaries. Input consists of 0..36 LF-terminated lines of 0..64 printable ASCII bytes each. Each line is a chunk; concatenate them without the LFs, preserving all spaces. Empty chunks have no effect.\n\nEach unescaped semicolon ends a frame, even an empty one. Backslash quotes the next byte: only \\; and \\\\ are legal pairs and decode to a single semicolon or backslash respectively. Other bytes are literal. A frame is bad if it has an invalid escape or would exceed eight decoded bytes. For a bad frame, discard through the next unescaped semicolon, still treating backslash and the following byte as a pair for delimiter detection. Resume normally after that terminator.\n\nAt each terminator print DATA: followed immediately by the decoded payload for a valid frame, or ERROR for a bad frame. At EOF print one ERROR if any raw bytes remain since the last terminator (or since start if none), including a dangling escape or unfinished bad frame. Otherwise print nothing extra. End each output line with LF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n)\n\ntype decoder struct {\n\tbuf         []byte\n\tquoted, bad bool\n}\n\nfunc (d *decoder) feed(chunk []byte) {\n\tfor _, b := range chunk {\n\t\tif d.bad && b != ';' {\n\t\t\tcontinue\n\t\t}\n\t\tif d.quoted {\n\t\t\td.quoted = false\n\t\t\tif b != ';' && b != '\\\\' {\n\t\t\t\td.bad = true\n\t\t\t}\n\t\t} else if b == '\\\\' {\n\t\t\td.quoted = true\n\t\t\tcontinue\n\t\t} else if b == ';' {\n\t\t\tif d.bad {\n\t\t\t\tfmt.Println(\"ERROR\")\n\t\t\t} else {\n\t\t\t\tfmt.Printf(\"DATA:%s\\n\", d.buf)\n\t\t\t}\n\t\t\td.buf = d.buf[:0]\n\t\t\td.bad = false\n\t\t\tcontinue\n\t\t}\n\t\tif len(d.buf) == 8 {\n\t\t\td.bad = true\n\t\t}\n\t\tif !d.bad {\n\t\t\td.buf = append(d.buf, b)\n\t\t}\n\t}\n}\n\nfunc main() {\n\tvar d decoder\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\td.feed(s.Bytes())\n\t\td.quoted = false\n\t}\n\tif len(d.buf) != 0 {\n\t\tfmt.Println(\"ERROR\")\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Handle incremental decoding, bounded payloads and resynchronization after corruption.",
+      "rationale": "Escape state must survive both read boundaries and overflow recovery. Decoded length, pending bytes and frame validity interact at EOF.",
+      "risk": "Tests include quoted terminators during discard, spaces, empty chunks, odd and even backslash runs, and exact decoded limits."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/frame-recovery/reference.go",
+    "vectors": "benchmarks/go/frame-recovery/vectors.json",
+    "mutations": [
+      {
+        "description": "Discard pending escape state at each chunk boundary.",
+        "find": "d.feed(s.Bytes())",
+        "replace": "d.quoted = false\n\t\td.feed(s.Bytes())",
+        "case": 2
+      },
+      {
+        "description": "Resynchronize at a quoted semicolon inside damaged data.",
+        "find": "} else if b == '\\\\' {",
+        "replace": "} else if b == '\\\\' && !d.bad {",
+        "case": 4
+      },
+      {
+        "description": "Ignore an incomplete escape when no payload has yet arrived.",
+        "find": "len(d.buf) != 0 || d.quoted || d.bad",
+        "replace": "len(d.buf) != 0 || d.bad",
+        "case": 5
+      },
+      {
+        "description": "Count the terminator against the payload budget.",
+        "find": "len(d.buf) == 8",
+        "replace": "len(d.buf) == 7",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-shared-fetch",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "bugfix",
+    "difficulty": "expert",
+    "kind": "coding",
+    "prompt": "Repair this Go program, preserving its correct behavior. The service coalesces concurrent fetches by key. Replay one serialized trace of 0..120 LF-terminated commands with valid syntax and single spaces. All names are single lowercase ASCII letters. No wall clock, real network, or nondeterministic scheduling. Start with no subscriptions or fetches.\n\n- SUB s k: subscription name s must be unused over the entire trace, else print DUP and do nothing. Join the current fetch for key k and print JOIN j, or if none exists start a fetch named j=s and print START j. Each subscription gets a separate one-result mailbox, initially open and empty. A fetch name is the name of its founder, not of any other subscriber.\n- FORGET k: detach the current fetch from k so future subscribers start fresh; print DETACHED or, if none, MISS. Detached work still serves all existing subscribers. There can be multiple older generations for the same key.\n- CANCEL s: if still waiting, print CANCELED, close that mailbox empty, and remove just that subscription. If this leaves its fetch without waiters, stop it immediately. Otherwise (unknown, previously canceled or already completed subscription), print MISS and change nothing.\n- FINISH j result: result is OK or ERROR. For a running fetch, put that result in every still-waiting subscriber's mailbox, close those mailboxes, stop that fetch and print SENT. For any unknown or already stopped fetch, print STALE without side effects. Stopping a fetch releases its context and removes it from current lookup only if still current. It never affects another generation.\n- READ s: print UNKNOWN if never subscribed, WAIT for an open empty mailbox, otherwise consume and print its unread result if present, or print CLOSED if closed and empty. Never block.\n- CHECK j: print UNKNOWN for a name never used to start a fetch, RUNNING for a live fetch including detached work, or STOPPED after context release, even if results remain unread.\n\nPrint exactly one LF-terminated response per command. No implicit events at EOF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"context\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype fetch struct {\n\tid, key string\n\tctx     context.Context\n\tcancel  context.CancelFunc\n\twaiting map[string]chan string\n}\n\ntype subscription struct {\n\tjob *fetch\n\tbox chan string\n}\n\ntype service struct {\n\tcurrent map[string]*fetch\n\tjobs    map[string]*fetch\n\tsubs    map[string]subscription\n}\n\nfunc (s *service) stop(j *fetch) {\n\tj.cancel()\n\tdelete(s.current, j.key)\n}\n\nfunc (s *service) handle(f []string) string {\n\tid := f[1]\n\tsub, known := s.subs[id]\n\tswitch f[0] {\n\tcase \"SUB\":\n\t\tif known {\n\t\t\treturn \"DUP\"\n\t\t}\n\t\tkey := f[2]\n\t\tj := s.current[key]\n\t\tstatus := \"JOIN \"\n\t\tif j == nil {\n\t\t\tctx, cancel := context.WithCancel(context.Background())\n\t\t\tj = &fetch{id, key, ctx, cancel, make(map[string]chan string)}\n\t\t\ts.current[key], s.jobs[id] = j, j\n\t\t\tstatus = \"START \"\n\t\t}\n\t\tbox := make(chan string, 1)\n\t\tj.waiting[id] = box\n\t\ts.subs[id] = subscription{j, box}\n\t\treturn status + j.id\n\tcase \"FORGET\":\n\t\tif s.current[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(s.current, id)\n\t\treturn \"DETACHED\"\n\tcase \"CANCEL\":\n\t\tif !known || sub.job.waiting[id] == nil {\n\t\t\treturn \"MISS\"\n\t\t}\n\t\tdelete(sub.job.waiting, id)\n\t\tclose(sub.box)\n\t\tif len(sub.job.waiting) <= 1 {\n\t\t\ts.stop(sub.job)\n\t\t}\n\t\treturn \"CANCELED\"\n\tcase \"FINISH\":\n\t\tj := s.jobs[id]\n\t\tif j == nil || j.ctx.Err() != nil {\n\t\t\treturn \"STALE\"\n\t\t}\n\t\tfor name, box := range j.waiting {\n\t\t\tif f[2] != \"ERROR\" {\n\t\t\t\tbox <- f[2]\n\t\t\t}\n\t\t\tdelete(j.waiting, name)\n\t\t}\n\t\ts.stop(j)\n\t\treturn \"SENT\"\n\tcase \"READ\":\n\t\tif !known {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tselect {\n\t\tcase value, ok := <-sub.box:\n\t\t\tif !ok {\n\t\t\t\treturn \"CLOSED\"\n\t\t\t}\n\t\t\treturn value\n\t\tdefault:\n\t\t\treturn \"WAIT\"\n\t\t}\n\tdefault: // CHECK\n\t\tj := s.jobs[id]\n\t\tif j == nil {\n\t\t\treturn \"UNKNOWN\"\n\t\t}\n\t\tif j.ctx.Err() != nil {\n\t\t\treturn \"STOPPED\"\n\t\t}\n\t\treturn \"RUNNING\"\n\t}\n}\n\nfunc main() {\n\ts := service{make(map[string]*fetch), make(map[string]*fetch), make(map[string]subscription)}\n\tin := bufio.NewScanner(os.Stdin)\n\tfor in.Scan() {\n\t\tfmt.Println(s.handle(strings.Fields(in.Text())))\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Manage shared context lifetime, one-shot channel delivery and stale callbacks across overlapping fetch generations.",
+      "rationale": "Founder cancellation, detached generations and late completion separate the identities of the current key, work instance and individual mailbox. Cleanup and error fan-out must agree on all paths.",
+      "risk": "CHECK and repeated READ expose logical cleanup and delivery, not internal implementation choices. Tests interleave two detached generations, founder cancellation and late completions."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/shared-fetch/reference.go",
+    "vectors": "benchmarks/go/shared-fetch/vectors.json",
+    "mutations": [
+      {
+        "description": "Remove the current fetch by key after an older generation stops.",
+        "find": "if s.current[j.key] == j {",
+        "replace": "if s.current[j.key] != nil {",
+        "case": 3
+      },
+      {
+        "description": "Tie the shared job lifetime to its original subscriber.",
+        "find": "if len(sub.job.waiting) == 0 {",
+        "replace": "if id == sub.job.id {",
+        "case": 2
+      },
+      {
+        "description": "Close waiting mailboxes without delivering errors.",
+        "find": "box <- f[2]",
+        "replace": "if f[2] == \"OK\" { box <- f[2] }",
+        "case": 5
+      },
+      {
+        "description": "Close the mailbox only on the error path.",
+        "find": "close(box)",
+        "replace": "if f[2] == \"ERROR\" { close(box) }",
+        "case": 1
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-timeout-option",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "instruction_following",
+    "difficulty": "medium",
+    "kind": "coding",
+    "prompt": "Write a complete Go program. Extend a CLI timeout parser without changing its legacy wire format. Read 0..120 LF-terminated lines of up to 100 printable ASCII bytes each. Treat each entire line independently; do not trim whitespace or fold case.\n\n- Legacy: a nonempty string of decimal digits means milliseconds. A legacy value of zero disables the timeout. Also accept the exact new word off to disable it.\n- New explicit durations: digits followed by ms, or digits optionally followed by a dot and 1..3 fractional digits, then s. Digits always means one or more ASCII digits; leading zeros are allowed everywhere. Convert seconds to milliseconds exactly. Explicit durations cannot disable the timeout.\n- Validate the entire grammar before checking range. Any extra characters, sign, missing digits, unsupported precision or wrong unit: ERR syntax. A syntactically valid duration outside 1..60000 milliseconds: ERR range, except for the disable forms. Even a number too large for a machine integer gets a range error if well formed.\n\nOutput one LF-terminated line per input: the error text above, TIMEOUT=off if disabled, or TIMEOUT=N with N in decimal milliseconds without leading zeros. No unit in the output.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Extend a duration option with precise conversion, backward compatibility and stable error classes.",
+      "rationale": "Legacy zero differs from typed zero, and grammar, exact fractional scale and overflow precedence constrain each other.",
+      "risk": "Some duration libraries accept extra units or round excess precision. Cases distinguish these extensions from valid boundary values and use long decimal strings."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/timeout-option/reference.go",
+    "vectors": "benchmarks/go/timeout-option/vectors.json",
+    "mutations": [
+      {
+        "description": "Apply legacy zero semantics even to explicit units.",
+        "find": "m[2] == \"\" && n == 0",
+        "replace": "n == 0 && m[4] == \"\"",
+        "case": 2
+      },
+      {
+        "description": "Interpret tenths and hundredths as millisecond digits.",
+        "find": "(m[4] + \"000\")[:3]",
+        "replace": "m[4]",
+        "case": 1
+      },
+      {
+        "description": "Misclassify numeric overflow as a grammar failure.",
+        "find": "if err != nil || n > 60000 {",
+        "replace": "if err != nil { return \"ERR syntax\" }\n\tif n > 60000 {",
+        "case": 4
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-rollout-patch",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "instruction_following",
+    "difficulty": "hard",
+    "kind": "coding",
+    "prompt": "Write a complete Go program. Extend an existing rollout configuration endpoint while retaining the legacy target field and exact response format. Input is one session of 0..80 LF-terminated lines, each a valid JSON value of at most 512 ASCII bytes. No duplicate object keys (after JSON decoding). Process each line atomically against the current state, initially revision 0, disabled, empty weights. Apply the following checks in order. All names are case-sensitive.\n\n1. SCHEMA: the patch must be an object with only the following optional members. Reject any shape, type or range error as SCHEMA, even when the revision is stale. Integer fields must be JSON number tokens of decimal digits only (no sign, dot or exponent). A name is a decoded JSON string of one lowercase ASCII letter.\n- rev: integer 0..999, a precondition, not an assignment.\n- enabled: boolean.\n- target: legacy name. Replace all weights with that single name at weight 100.\n- weights: mutually exclusive with target. null clears all weights. Otherwise an object whose keys are names and whose values are integers 1..100 to insert/replace, or null to delete (absent is fine). Merge into current weights; an empty object changes nothing.\n2. STALE: if rev is present and differs from the current revision, reject as STALE.\n3. POLICY: apply all requested changes together; omitted fields stay unchanged. The resulting map must have at most three entries and sum to at most 100; if enabled it must sum to exactly 100. Otherwise reject as POLICY. Do not check intermediate states.\n4. On success print status OK and increase the revision by one only if the resulting enabled flag or weights differ from the current state. No-op success preserves the revision. Every rejection preserves the complete old state.\n\nAfter each line print exactly: status, revision in decimal, ON or OFF, and weights, separated by single spaces and terminated by LF. Use the state after the decision. Print weights as comma-separated name:integer pairs in ascending key order with no spaces, or - if empty. All output integers are decimal without leading zeros.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "design": {
+      "skills": "Preserve a versioned legacy API while atomically validating sparse JSON updates and policy invariants.",
+      "rationale": "Distinguishing omission from null, exact number tokens, precondition ordering and no-op revisions requires careful transaction boundaries.",
+      "risk": "Input excludes duplicate keys and malformed JSON. Cases distinguish decoded member names, integer lexemes, rollback, replacement versus merge and rejection precedence."
+    },
+    "source_file": "main.go",
+    "compile": [
+      "go",
+      "build",
+      "-o",
+      "{artifact}",
+      "{source}"
+    ],
+    "run": [
+      "{artifact}"
+    ],
+    "reference": "benchmarks/go/rollout-patch/reference.go",
+    "vectors": "benchmarks/go/rollout-patch/vectors.json",
+    "mutations": [
+      {
+        "description": "Advance the revision on every successful patch.",
+        "find": "if next.enabled != c.enabled || !maps.Equal(next.weights, c.weights) {",
+        "replace": "if len(patch) > 0 {",
+        "case": 1
+      },
+      {
+        "description": "Apply sparse changes directly to the live map before validation.",
+        "find": "next.weights = maps.Clone(c.weights)",
+        "replace": "next.weights = c.weights",
+        "case": 2
+      },
+      {
+        "description": "Treat a weights object as a complete replacement.",
+        "find": "var changes object",
+        "replace": "clear(next.weights)\n\t\t\tvar changes object",
+        "case": 1
+      },
+      {
+        "description": "Accept a signed zero precondition.",
+        "find": "raw[0] != '-' && ",
+        "replace": "n >= 0 && ",
+        "case": 3
+      }
+    ],
+    "limits": {
+      "time_seconds": 10,
+      "memory_mb": 512,
+      "output_bytes": 65536
+    }
+  },
+  {
+    "id": "go-review-projector",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review this Go pipeline (context, sync and time imported). run is safe for parallel calls, returns promptly if its context is canceled and never panics. The caller owns in; it may leave in open and idle, or keep it ready. Results can be unordered. In normal operation the caller drains out. After parent cancellation or a worker error, both workers must be able to exit and the channels must close even if the caller stops receiving. Assume fair goroutine scheduling, not any priority among ready select cases.\n\nA worker must not take another input if the shared ctx was already canceled when it entered that iteration's input select. If cancellation races with the select, either outcome is allowed. Release each item's timeout resources promptly when run returns, before waiting on output. After closing out, send one final error (one of the run errors if any, otherwise the parent context error or nil as observed at finalization) and close done. The caller never closes out or done.\n\nfunc project(parent context.Context, in <-chan int, run func(context.Context, int) (int, error)) (<-chan int, <-chan error) {\n\tctx, cancel := context.WithCancel(parent)\n\tout := make(chan int)\n\tfirst := make(chan error, 1)\n\tdone := make(chan error, 1)\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 2; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tfor {\n\t\t\t\tselect {\n\t\t\t\tcase <-ctx.Done():\n\t\t\t\t\treturn\n\t\t\t\tcase item, ok := <-in:\n\t\t\t\t\tif !ok {\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t\tchild, stop := context.WithTimeout(ctx, time.Minute)\n\t\t\t\t\tdefer stop()\n\t\t\t\t\tv, err := run(child, item)\n\t\t\t\t\tif err != nil {\n\t\t\t\t\t\tselect {\n\t\t\t\t\t\tcase first <- err:\n\t\t\t\t\t\tdefault:\n\t\t\t\t\t\t}\n\t\t\t\t\t\tcancel()\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t\tselect {\n\t\t\t\t\tcase out <- v:\n\t\t\t\t\tcase <-parent.Done():\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}()\n\t}\n\tgo func() {\n\t\twg.Wait()\n\t\tdefer cancel()\n\t\tclose(out)\n\t\tvar err error\n\t\tselect {\n\t\tcase err = <-first:\n\t\tdefault:\n\t\t\terr = ctx.Err()\n\t\t}\n\t\tdone <- err\n\t\tclose(done)\n\t}()\n\treturn out, done\n}\n\nCandidates:\nA: If two workers fail together, the default branches can discard both errors, leaving only a context cancellation at finalization.\nB: A worker can remain blocked delivering a successful result after its peer fails and cancels the shared work.\nC: A parent cancellation can strand both workers at the input select when the owner leaves in open but idle.\nD: An already signaled shared cancellation can lose to an input that is ready at entry to the next iteration.\nE: Timeout resources from earlier successful items can remain active while the same worker waits for more input.\nF: If the first worker exits before the second Add, the temporary zero count lets the finalizer close out while the second worker is still sending.\nG: On normal completion with a live parent the deferred pipeline cancellation can be reported as the final error instead of nil.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
+    "design": {
+      "skills": "Trace cancellation through a two-worker pipeline, delayed timer cleanup and error handoff.",
+      "rationale": "B waits on parent rather than the canceled child; D has two ready cases without priority; E defers per-item stops to worker exit.",
+      "risk": "Fair scheduling is not select priority. A buffered slot retains one error, input observes cancellation, Wait begins after both Adds, and final cancellation runs after reporting."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "If two workers fail together, the default branches can discard both errors, leaving only a context cancellation at finalization."
+        },
+        {
+          "id": "B",
+          "description": "A worker can remain blocked delivering a successful result after its peer fails and cancels the shared work."
+        },
+        {
+          "id": "C",
+          "description": "A parent cancellation can strand both workers at the input select when the owner leaves in open but idle."
+        },
+        {
+          "id": "D",
+          "description": "An already signaled shared cancellation can lose to an input that is ready at entry to the next iteration."
+        },
+        {
+          "id": "E",
+          "description": "Timeout resources from earlier successful items can remain active while the same worker waits for more input."
+        },
+        {
+          "id": "F",
+          "description": "If the first worker exits before the second Add, the temporary zero count lets the finalizer close out while the second worker is still sending."
+        },
+        {
+          "id": "G",
+          "description": "On normal completion with a live parent the deferred pipeline cancellation can be reported as the final error instead of nil."
+        }
+      ],
+      "answer_ids": [
+        "B",
+        "D",
+        "E"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "B",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "D",
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "D",
+            "E",
+            "F"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "go-review-routes",
+    "version": "1.0.0",
+    "language": "Go",
+    "category": "review",
+    "difficulty": "hard",
+    "kind": "review",
+    "prompt": "Review this Go routing registry (maps, slices and sync/atomic imported). A single registry created by New is shared by concurrent callers. Put must atomically install the entire supplied batch, preserving unrelated keys; even simultaneous calls must behave as if serialized in some order. A caller holds its batch and all nested data immutable only until Put returns. A Lookup result belongs to its caller, who may modify existing elements or append. Resolve must return the first backend for each of two names from one coherent snapshot; the empty string denotes no backend. Every call must be data-race free under that usage. Keys and backend names are nonempty; lists may be empty. There are no other accesses to internal state.\n\ntype table map[string][]string\n\ntype Registry struct {\n\tlive atomic.Pointer[table]\n}\n\nfunc New() *Registry {\n\tr := new(Registry)\n\tt := make(table)\n\tr.live.Store(&t)\n\treturn r\n}\n\nfunc (r *Registry) Put(batch map[string][]string) {\n\tnext := maps.Clone(*r.live.Load())\n\tfor k, v := range batch {\n\t\tnext[k] = slices.Clone(v)\n\t}\n\tr.live.Store(&next)\n}\n\nfunc (r *Registry) Lookup(key string) []string {\n\tv := (*r.live.Load())[key]\n\treturn v[:len(v):len(v)]\n}\n\nfunc (r *Registry) Resolve(a, b string) (string, string) {\n\tfirst := func(k string) string {\n\t\tv := (*r.live.Load())[k]\n\t\tif len(v) == 0 {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn v[0]\n\t}\n\treturn first(a), first(b)\n}\n\nCandidates:\nA: Overlapping Put calls with disjoint batches can both return successfully while one batch disappears.\nB: With no Lookup calls, replacing an existing key in a cloned map can overwrite the older snapshot's backend elements during Resolve.\nC: A caller changing an existing element of a Lookup result can alter future resolutions despite the capacity cap.\nD: For nonempty batch entries, editing the original slice elements after Put returns can alter the published backend list because only the slice header was copied.\nE: An absent key can make Lookup panic because the three-index slice expression cannot use a nil slice.\nF: One concurrent Put replacing both names can make Resolve return a pair that never existed in any published table.\nG: A reader loading a newly published pointer may observe the new map before the publishing goroutine's final batch assignment becomes visible.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
+    "design": {
+      "skills": "Review atomic publication, snapshot consistency and slice ownership across an API boundary.",
+      "rationale": "A lacks writer serialization; C can mutate shared elements in place; F can read across two versions. Each failure is observable independently.",
+      "risk": "Atomic publication orders initialization, not a read-modify-write transaction. Put clones incoming slices and replaces whole entries. Zero bounds on a nil slice are valid."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "Overlapping Put calls with disjoint batches can both return successfully while one batch disappears."
+        },
+        {
+          "id": "B",
+          "description": "With no Lookup calls, replacing an existing key in a cloned map can overwrite the older snapshot's backend elements during Resolve."
+        },
+        {
+          "id": "C",
+          "description": "A caller changing an existing element of a Lookup result can alter future resolutions despite the capacity cap."
+        },
+        {
+          "id": "D",
+          "description": "For nonempty batch entries, editing the original slice elements after Put returns can alter the published backend list because only the slice header was copied."
+        },
+        {
+          "id": "E",
+          "description": "An absent key can make Lookup panic because the three-index slice expression cannot use a nil slice."
+        },
+        {
+          "id": "F",
+          "description": "One concurrent Put replacing both names can make Resolve return a pair that never existed in any published table."
+        },
+        {
+          "id": "G",
+          "description": "A reader loading a newly published pointer may observe the new map before the publishing goroutine's final batch assignment becomes visible."
+        }
+      ],
+      "answer_ids": [
+        "A",
+        "C",
+        "F"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
+        {
+          "selected_ids": [
+            "A",
+            "C"
+          ]
+        },
+        {
+          "selected_ids": [
+            "C",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "B",
+            "C",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "A",
+            "C",
+            "F",
+            "G"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  }
+]
