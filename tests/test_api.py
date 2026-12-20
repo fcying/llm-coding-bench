@@ -7,7 +7,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
 
-from llm_coding_bench.api import APIError, _redact_text, _resolve, request_chat
+from llm_coding_bench.api import APIError, _read_response, _redact_text, _resolve, list_models, request_chat
 
 
 @contextlib.contextmanager
@@ -45,6 +45,25 @@ def reply(handler, status, body, content_type="application/json"):
 
 
 class ChatClientTests(unittest.TestCase):
+    def test_model_discovery_rejects_malformed_entries_and_distinguishes_unsupported(self):
+        class ModelsHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/legacy/models":
+                    reply(self, 404, b'not available')
+                else:
+                    reply(self, 200, b'{"data":[{"id":"ok"},{"id":null}]}')
+
+        with server_for(ModelsHandler) as url:
+            with self.assertRaises(APIError) as malformed:
+                list_models(url, "")
+            self.assertEqual(malformed.exception.reason, "invalid_response")
+            with self.assertRaises(APIError) as unsupported:
+                list_models(url.removesuffix("/v1") + "/legacy", "")
+            self.assertEqual(unsupported.exception.reason, "unsupported_model_listing")
+
     def test_nonstream_request_and_usage(self):
         observed = []
         expected = {"id": "abc", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}], "usage": {"total_tokens": 12}}
@@ -105,6 +124,40 @@ class ChatClientTests(unittest.TestCase):
         self.assertEqual(result["response"]["choices"][0]["message"]["content"], "你好")
         self.assertIsNotNone(result["first_token_seconds"])
         self.assertIsNotNone(result["first_content_seconds"])
+        self.assertIsNone(result["reasoning_seconds"])
+
+    def test_reasoning_spans_exclude_prefill_and_stop_at_tool_or_content(self):
+        events = [(1, {"role": "assistant"}), (5, {"reasoning_content": "first"}),
+                  (6, {"reasoning_content": "more"}), (7, {"reasoning_content": ""}),
+                  (8, {"tool_calls": [{"index": 0, "function": {"name": "read"}}]}),
+                  (11, {"reasoning": "second"}), (13, {"content": "answer"}), (15, {"content": "!"})]
+        response = Mock()
+        response.read1.side_effect = [b'data: ' + json.dumps({"choices": [{"index": 0, "delta": delta}]}).encode()
+                                      + b'\n\n' for _, delta in events] + [b'data: [DONE]\n\n']
+        with patch("llm_coding_bench.api.time.monotonic", side_effect=[t for t, _ in events]):
+            _, _, first, visible, reasoning = _read_response(response, 0, 1, True)
+        self.assertEqual((first, visible, reasoning), (5, 13, 5))
+
+    def test_reasoning_and_finish_in_same_event(self):
+        final = b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"last"},"finish_reason":"stop"}]}\n\n'
+        first = b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"first"}}]}\n\n'
+        for chunks, times, expected in (([final], [5], 0.0), ([first, final], [2, 5], 3.0)):
+            with self.subTest(times=times):
+                response = Mock()
+                response.read1.side_effect = chunks + [b'data: [DONE]\n\n']
+                with patch("llm_coding_bench.api.time.monotonic", side_effect=times):
+                    self.assertEqual(_read_response(response, 0, 1, True)[-1], expected)
+
+    def test_reasoning_timing_requires_an_observable_boundary(self):
+        for finish, duration in ((None, None), ("length", 3)):
+            with self.subTest(finish=finish):
+                response = Mock()
+                response.read1.side_effect = [
+                    b'data: {"choices":[{"index":0,"delta":{"reasoning":"partial"}}]}\n\n',
+                    b'data: ' + json.dumps({"choices": [{"index": 0, "finish_reason": finish}]}).encode() + b'\n\n',
+                    b'data: [DONE]\n\n']
+                with patch("llm_coding_bench.api.time.monotonic", side_effect=[2, 5]):
+                    self.assertEqual(_read_response(response, 0, 1, True)[-1], duration)
 
     def test_role_only_stream_has_no_first_token(self):
         stream = (b'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'

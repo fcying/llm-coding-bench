@@ -44,7 +44,13 @@ class RunnerTests(unittest.TestCase):
         replies = [call("get_inventory", {"sku": "MUG-7"}, "1"),
                    call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2"),
                    {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]
-        result = execute_task(TOOL, CONNECTION, request=fake_request(replies))
+        request = fake_request(replies)
+
+        def check_effort(url, key, payload, timeout, retries):
+            self.assertEqual(payload["reasoning_effort"], "none")
+            return request(url, key, payload, timeout, retries)
+
+        result = execute_task(TOOL, dict(CONNECTION, reasoning_effort="none"), request=check_effort)
         self.assertEqual(result["status"], "Passed")
         self.assertEqual(len(result["tool_calls"]), 2)
         self.assertEqual(len(result["responses"]), 3)
@@ -209,7 +215,7 @@ class RunnerTests(unittest.TestCase):
                                   "completion_tokens_details": {"reasoning_tokens": 2}},
                         "timings": {"predicted_per_second": 7.5}}
             return {"response": response, "raw_response": str(index), "duration_seconds": 2,
-                    "first_token_seconds": 0.1, "first_content_seconds": 0.2, "attempts": 1}
+                    "reasoning_seconds": 0.1, "first_token_seconds": 0.1, "first_content_seconds": 0.2, "attempts": 1}
         result = execute_task(TOOL, CONNECTION, request=request)
         self.assertEqual(result["status"], "Passed")
         self.assertEqual(len(requests[2]["messages"]), 6)
@@ -217,11 +223,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((metrics["request_count"], metrics["request_attempts"]), (3, 3))
         self.assertEqual((metrics["prompt_tokens"], metrics["completion_tokens"], metrics["reasoning_tokens"],
                           metrics["total_tokens"]), (30, 12, 6, 42))
+        self.assertAlmostEqual(metrics["reasoning_seconds"], 0.3)
+        self.assertAlmostEqual(metrics["reasoning_seconds_observed"], 0.3)
+        self.assertEqual(metrics["reasoning_requests_observed"], 3)
+        self.assertEqual(metrics["reasoning_token_ratio"], 0.5)
         self.assertAlmostEqual(metrics["client_tokens_per_second"], 12 / 5.7)
         self.assertIsNone(metrics["server_tokens_per_second"])
         self.assertEqual(result["responses"][0]["server_tokens_per_second"], 7.5)
         self.assertEqual(metrics["first_token_seconds"], [0.1, 0.1, 0.1])
         self.assertEqual(metrics["first_content_seconds"], [0.2, 0.2, 0.2])
+
+    def test_partial_reasoning_observations_survive_direct_tool_answer(self):
+        messages = [call("get_inventory", {"sku": "MUG-7"}, "1"),
+                    call("quote_shipping", {"weight_grams": 350, "country": "US"}, "2"),
+                    {"role": "assistant", "content": json.dumps(TOOL["tool"]["finish"])}]
+        for durations, seconds, count in (((20, 10, None), 30, 2), ((None, 0.0, None), 0.0, 1),
+                                          ((None, None, None), None, 0)):
+            with self.subTest(durations=durations):
+                replies = iter(zip(messages, durations))
+
+                def request(*args):
+                    message, duration = next(replies)
+                    return {"response": {"choices": [{"message": message}]}, "attempts": 1,
+                            "duration_seconds": 25, "reasoning_seconds": duration}
+
+                result = execute_task(TOOL, CONNECTION, request=request)
+                self.assertEqual(result["status"], "Passed")
+                metrics = result["metrics"]
+                self.assertIsNone(metrics["reasoning_seconds"])
+                self.assertEqual(metrics["reasoning_seconds_observed"], seconds)
+                self.assertEqual(metrics["reasoning_requests_observed"], count)
 
     def test_missing_usage_in_one_round_is_not_guessed(self):
         messages = [call("get_inventory", {"sku": "MUG-7"}, "1"),
@@ -239,7 +270,7 @@ class RunnerTests(unittest.TestCase):
         result = execute_task(TOOL, CONNECTION, request=request)
         self.assertEqual(result["status"], "Passed")
         for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens",
-                      "client_tokens_per_second"):
+                      "reasoning_seconds", "reasoning_token_ratio", "client_tokens_per_second"):
             self.assertIsNone(result["metrics"][field])
 
     def test_retry_keeps_final_usage_but_not_aggregate_usage_or_rates(self):
@@ -263,6 +294,17 @@ class RunnerTests(unittest.TestCase):
         result = execute_task(REVIEW, CONNECTION, request=fake_request([{"content": "\ud800"}]))
         self.assertEqual((result["status"], result["reason"]), ("Failed", "invalid_model_output"))
         self.assertEqual(result["conversation"][-1]["content"], "\ud800")
+
+    def test_direct_reasoning_usage_does_not_imply_observed_time(self):
+        def request(*args):
+            response = {"choices": [{"message": {"content": '{"selected_ids":["A"]}'}}],
+                        "usage": {"completion_tokens": 8, "reasoning_tokens": 3}}
+            return {"response": response, "duration_seconds": 1, "attempts": 1}
+
+        metrics = execute_task(REVIEW, CONNECTION, request=request)["metrics"]
+        self.assertEqual(metrics["reasoning_tokens"], 3)
+        self.assertEqual(metrics["reasoning_token_ratio"], 3 / 8)
+        self.assertIsNone(metrics["reasoning_seconds"])
 
     def test_oversized_token_count_is_unknown(self):
         def request(base_url, key, payload, timeout, retries):

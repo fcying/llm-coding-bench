@@ -96,6 +96,15 @@ def score_details(tasks):
     return {"breakdowns": breakdowns, "review": review, "tool_calling": tool}
 
 
+def reasoning_token_ratio(usage):
+    """Fraction of generated tokens spent on reasoning, not a mean of task ratios."""
+    reasoning = usage.get("reasoning_tokens")
+    completion = usage.get("completion_tokens")
+    if reasoning is None or not completion or reasoning > completion:
+        return None
+    return reasoning / completion
+
+
 def performance_totals(tasks):
     """Sum only available measured usage; missing usage remains unknown."""
     metrics = [item.get("metrics", {}) for item in tasks]
@@ -104,15 +113,17 @@ def performance_totals(tasks):
               "request_count": sum(item.get("request_count", 0) or 0 for item in metrics),
               "tool_calls": sum(item.get("tool_metrics", {}).get("calls", len(item.get("tool_calls", [])))
                                 for item in tasks)}
-    for field in ("api_duration_seconds", "sandbox_duration_seconds"):
+    totals["reasoning_requests_observed"] = sum(item.get("reasoning_requests_observed", 0) for item in metrics)
+    for field in ("api_duration_seconds", "sandbox_duration_seconds", "reasoning_seconds_observed"):
         values = [item.get(field) for item in metrics if item.get(field) is not None]
         totals[field] = sum(values) if values else None
-    for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+    for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens", "reasoning_seconds"):
         values = [item.get(field) for item in requested]
         if values and all(value is not None for value in values):
             totals[field] = sum(values)
         else:
             totals[field] = None
+    totals["reasoning_token_ratio"] = reasoning_token_ratio(totals)
     for field in ("first_token_seconds", "first_content_seconds"):
         values = [value for item in metrics for value in item.get(field, []) if value is not None]
         totals[field + "_observed"] = len(values)
@@ -158,6 +169,12 @@ def _number(value):
     return str(value)
 
 
+def _percent(value):
+    if value is None:
+        return "N/A"
+    return f"{value:.2%}"
+
+
 def report(result):
     """Summarize this run without embedding responses or comparing runs."""
     model = result["model"]
@@ -172,6 +189,11 @@ def report(result):
              f"Status: **{_cell(result.get('status'))}**",
              f"Language filter: `{_cell(filters.get('language'))}`",
              f"Task filter: `{_cell(filters.get('task'))}`"]
+    effort = result.get("request_policy", {}).get("reasoning_effort")
+    if model.get("request_id") and model["request_id"] != model["id"]:
+        lines.append(f"Requested model ID: `{_cell(model['request_id'])}`")
+    if effort:
+        lines.append(f"Requested reasoning effort: `{_cell(effort)}`")
     if result.get("stop_reason"):
         lines.append(f"Stopped: {_cell(result['stop_reason'])}")
     if result.get("label"):
@@ -196,16 +218,26 @@ def report(result):
     for key in ("suite_duration_seconds", "api_duration_seconds", "sandbox_duration_seconds", "compile_duration_seconds",
                 "execution_duration_seconds", "request_count", "request_attempts", "mean_first_token_seconds",
                 "first_token_seconds_observed", "mean_first_content_seconds", "first_content_seconds_observed",
-                "prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens", "tool_calls",
+                "prompt_tokens", "completion_tokens", "reasoning_seconds", "reasoning_seconds_observed",
+                "reasoning_requests_observed", "reasoning_tokens", "total_tokens", "tool_calls",
                 "mean_client_tokens_per_second", "client_tokens_per_second_observed", "mean_server_tokens_per_second",
                 "server_tokens_per_second_observed"):
         lines.append(f"| {key} | {_number(totals.get(key))} |")
-    lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Duration (s) | Client tokens/s |",
-                  "| --- | --- | --- | ---: | ---: |"])
+    lines.append(f"| reasoning_token_ratio | {_percent(totals.get('reasoning_token_ratio'))} |")
+    lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Duration (s) | Client tokens/s | "
+                  "Reasoning (s) | Reasoning tokens | Reasoning share | Observed (s) | Timed requests |",
+                  "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for task in result["tasks"]:
         metrics = task.get("metrics", {})
         lines.append(f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cell(task.get('reason'))} | "
                      f"{_number(metrics.get('task_completion_seconds'))} | "
-                     f"{_number(metrics.get('client_tokens_per_second'))} |")
-    lines.extend(["", "Client throughput includes network and protocol overhead.", ""])
+                     f"{_number(metrics.get('client_tokens_per_second'))} | "
+                     f"{_number(metrics.get('reasoning_seconds'))} | {_number(metrics.get('reasoning_tokens'))} | "
+                     f"{_percent(metrics.get('reasoning_token_ratio'))} | "
+                     f"{_number(metrics.get('reasoning_seconds_observed'))} | "
+                     f"{_number(metrics.get('reasoning_requests_observed'))} |")
+    lines.extend(["", "Client throughput includes network and protocol overhead.", "",
+                  "Reasoning time requires timing for every request. Observed time sums only requests with "
+                  "explicit streamed reasoning spans. Reasoning share is the fraction "
+                  "of completion tokens reported as reasoning by the server.", ""])
     return "\n".join(lines)

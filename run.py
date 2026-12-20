@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Run the benchmark directly from the repository root."""
 
 import sys

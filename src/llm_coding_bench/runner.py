@@ -6,6 +6,7 @@ import re
 import time
 
 from .api import APIError, DEFAULT_TIMEOUT, MAX_RETRIES, request_chat
+from .results import reasoning_token_ratio
 from .scoring import score_diagnosis, score_review, unique_object
 
 SYSTEM_PROMPT = "Follow the task instructions exactly. Do not assume access to external resources."
@@ -91,10 +92,12 @@ def _usage(response):
         values[key] = None
         if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2 ** 63 - 1:
             values[key] = value
-    value = details.get("reasoning_tokens")
+    value = details.get("reasoning_tokens", usage.get("reasoning_tokens"))
     values["reasoning_tokens"] = None
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2 ** 63 - 1:
-        values["reasoning_tokens"] = value
+        if values["completion_tokens"] is None or value <= values["completion_tokens"]:
+            values["reasoning_tokens"] = value
+    values["reasoning_token_ratio"] = reasoning_token_ratio(values)
     return values
 
 
@@ -170,6 +173,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
             fixtures = task["tool"]["fixtures"]
         while True:
             payload = {"model": connection["model"], "messages": list(messages), "stream": True}
+            if connection.get("reasoning_effort"):
+                payload["reasoning_effort"] = connection["reasoning_effort"]
             if connection.get("stream_options_supported") is not False:
                 payload["stream_options"] = {"include_usage": True}
             if task["kind"] == "tool":
@@ -189,6 +194,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                           "timeout_seconds": remaining, "max_retries": MAX_RETRIES - previous_attempts}
                 if "stream_options" in payload:
                     record["stream_options"] = dict(payload["stream_options"])
+                if "reasoning_effort" in payload:
+                    record["reasoning_effort"] = payload["reasoning_effort"]
                 result["requests"].append(record)
                 try:
                     reply = request(connection["base_url"], connection["api_key"], payload,
@@ -216,9 +223,10 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                         reply[field] += fallback_elapsed
                 break
             response = reply["response"]
-            usage = _usage({})
             if isinstance(response, dict):
                 usage = _usage(response)
+            else:
+                usage = _usage({})
             server_rate = None
             if isinstance(response, dict) and isinstance(response.get("timings"), dict):
                 rate = response["timings"].get("predicted_per_second")
@@ -233,6 +241,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                                         "duration_seconds": reply["duration_seconds"],
                                         "first_token_seconds": reply.get("first_token_seconds"),
                                         "first_content_seconds": reply.get("first_content_seconds"),
+                                        "reasoning_seconds": reply.get("reasoning_seconds"),
                                         "attempts": reply["attempts"], "usage": usage,
                                         "server_tokens_per_second": server_rate})
             try:
@@ -403,6 +412,20 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
             metrics[key] = None
             if values and all(value is not None for value in values) and complete_usage:
                 metrics[key] = sum(values)
+        metrics["reasoning_token_ratio"] = reasoning_token_ratio(metrics)
+        observed_seconds = 0.0
+        observed_requests = 0
+        for item in responses:
+            if item["reasoning_seconds"] is not None:
+                observed_seconds += item["reasoning_seconds"]
+                observed_requests += 1
+        metrics["reasoning_requests_observed"] = observed_requests
+        metrics["reasoning_seconds_observed"] = None
+        metrics["reasoning_seconds"] = None
+        if observed_requests:
+            metrics["reasoning_seconds_observed"] = observed_seconds
+            if observed_requests == metrics["request_count"]:
+                metrics["reasoning_seconds"] = observed_seconds
         metrics["client_tokens_per_second"] = None
         generation_window = 0.0
         valid_windows = bool(responses) and not request_failed

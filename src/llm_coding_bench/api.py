@@ -127,6 +127,8 @@ def _http_error_reason(response) -> str:
     error = data.get("error")
     if not isinstance(error, dict):
         return "http_error"
+    if error.get("param") == "reasoning_effort":
+        return "reasoning_effort_rejected"
     code = error.get("code")
     if (error.get("param") == "stream_options"
             and code in ("unsupported_feature", "unsupported_parameter", "unknown_parameter", "invalid_parameter")):
@@ -146,11 +148,14 @@ def _decode_json(data: str, attempts: int) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise APIError("API response must be a JSON object", attempts)
     if "error" in result:
+        error = result["error"]
+        if isinstance(error, dict) and error.get("param") == "reasoning_effort":
+            raise APIError("API rejected reasoning_effort", attempts, "reasoning_effort_rejected")
         raise APIError("API returned an error object", attempts, "model_error")
     return result
 
 
-def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -> tuple[bool, bool]:
+def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -> tuple[bool, bool, bool, bool]:
     for key, value in chunk.items():
         if key not in ("choices", "usage", "object"):
             result[key] = value
@@ -161,6 +166,8 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
         raise APIError("Invalid choices in streaming response", attempts)
     generated = False
     visible = False
+    reasoning = False
+    end_reasoning = False
     for choice in choices:
         if not isinstance(choice, dict) or not isinstance(choice.get("index"), int) or choice["index"] < 0:
             raise APIError("Invalid choice in streaming response", attempts)
@@ -171,6 +178,7 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
             result["choices"].append(existing)
         if choice.get("finish_reason") is not None:
             existing["finish_reason"] = choice["finish_reason"]
+            end_reasoning = True
         if choice.get("logprobs") is not None:
             existing["logprobs"] = choice["logprobs"]
         delta = choice.get("delta", {})
@@ -189,10 +197,13 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
                     generated = True
                     if field in ("content", "refusal"):
                         visible = True
+                    else:
+                        reasoning = True
         tools = delta.get("tool_calls", [])
         if not isinstance(tools, list):
             raise APIError("Invalid tool calls in streaming response", attempts)
         for tool in tools:
+            end_reasoning = True
             if not isinstance(tool, dict) or not isinstance(tool.get("index"), int) or tool["index"] < 0:
                 raise APIError("Invalid tool call in streaming response", attempts)
             calls = message.setdefault("tool_calls", [])
@@ -221,7 +232,7 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
                         target[field] = target.get(field, "") + part
                         if part:
                             generated = True
-    return generated, visible
+    return generated, visible, reasoning, visible or end_reasoning
 
 
 def _read_response(response, started: float, attempts: int, stream: bool):
@@ -231,10 +242,12 @@ def _read_response(response, started: float, attempts: int, stream: bool):
     result: dict[str, Any] = {"object": "chat.completion", "choices": []}
     first_token = None
     first_content = None
+    reasoning_start = None
+    reasoning_seconds = None
     done = False
 
     def process_line(line: bytes) -> bool:
-        nonlocal first_token, first_content
+        nonlocal first_token, first_content, reasoning_start, reasoning_seconds
         try:
             text = line.decode("utf-8").rstrip("\r\n")
         except UnicodeDecodeError:
@@ -247,8 +260,15 @@ def _read_response(response, started: float, attempts: int, stream: bool):
             if data == "[DONE]":
                 return True
             chunk = _decode_json(data, attempts)
-            generated, visible = _merge_chunk(result, chunk, attempts)
+            generated, visible, reasoning, end_reasoning = _merge_chunk(result, chunk, attempts)
             now = time.monotonic() - started
+            # Measure explicit reasoning spans only, not prefill, keepalives or the usage trailer.
+            if reasoning and reasoning_start is None:
+                reasoning_start = now
+            # A single event can both start and end a span, with zero observable elapsed time.
+            if end_reasoning and reasoning_start is not None:
+                reasoning_seconds = (reasoning_seconds or 0.0) + (now - reasoning_start)
+                reasoning_start = None
             if generated and first_token is None:
                 first_token = now
             if visible and first_content is None:
@@ -302,7 +322,9 @@ def _read_response(response, started: float, attempts: int, stream: bool):
         raise APIError("API response is not UTF-8", attempts) from None
     if not stream:
         result = _decode_json(raw_text, attempts)
-    return result, raw_text, first_token, first_content
+    if reasoning_start is not None:
+        reasoning_seconds = None
+    return result, raw_text, first_token, first_content, reasoning_seconds
 
 
 def _redact_text(value: str, secret: str) -> str:
@@ -415,6 +437,30 @@ def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bo
 
 def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> dict[str, Any]:
     """Send a chat request within one total budget, retrying connection failures only."""
+    if not isinstance(payload, dict):
+        raise APIError("payload must be a dictionary", reason="validation")
+    return _request(base_url, api_key, payload, timeout, retries)
+
+
+def list_models(base_url: str, api_key: str, timeout: float = CONNECT_TIMEOUT) -> list[str]:
+    """Discover the server's model IDs without sending a completion request."""
+    response = _request(base_url, api_key, None, timeout, 0)
+    data = response.get("data")
+    if not isinstance(data, list):
+        raise APIError("Invalid /models response: expected a data array", 1)
+    ids = {}
+    for item in data:
+        if not isinstance(item, dict):
+            raise APIError("Invalid /models entry", 1)
+        model = item.get("id")
+        if not isinstance(model, str) or not model.strip() or not model.isprintable():
+            raise APIError("Invalid /models entry: expected a model ID", 1)
+        ids[model] = None
+    return list(ids)
+
+
+def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeout: float, retries: int) -> dict[str, Any]:
+    """Share connection, authentication, response limits and deadlines across both routes."""
     started = time.monotonic()
     try:
         parsed = urllib.parse.urlsplit(base_url)
@@ -430,22 +476,28 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
         api_key.encode("latin-1")
     except UnicodeEncodeError:
         raise APIError("api_key must be a valid header value", reason="validation") from None
-    if not isinstance(payload, dict):
-        raise APIError("payload must be a dictionary", reason="validation")
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout < float("inf"):
         raise APIError("timeout must be a positive finite number", reason="validation")
     if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= MAX_RETRIES:
         raise APIError(f"retries must be an integer between 0 and {MAX_RETRIES}", reason="validation")
-    try:
-        body = json.dumps(payload, allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError):
-        raise APIError("payload must be JSON serializable", reason="validation") from None
-    path = parsed.path.rstrip("/")
-    if not path.endswith("/chat/completions"):
-        path += "/chat/completions"
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if payload.get("stream"):
-        headers["Accept"] = "text/event-stream"
+    base_path = parsed.path.rstrip("/").removesuffix("/chat/completions")
+    headers = {"Accept": "application/json"}
+    stream = False
+    if payload is None:
+        method = "GET"
+        path = base_path + "/models"
+        body = None
+    else:
+        method = "POST"
+        path = base_path + "/chat/completions"
+        try:
+            body = json.dumps(payload, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, UnicodeError):
+            raise APIError("payload must be JSON serializable", reason="validation") from None
+        headers["Content-Type"] = "application/json"
+        stream = bool(payload.get("stream"))
+        if stream:
+            headers["Accept"] = "text/event-stream"
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
     deadline = started + timeout
@@ -485,21 +537,27 @@ def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: 
             timer.daemon = True
             timer.start()
             phase = "headers"
-            conn.request("POST", path, body=body, headers=headers)
+            conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             phase = "response"
             if response.status < 200 or response.status >= 300:
                 with response:
-                    reason = _http_error_reason(response)
+                    if payload is None and response.status in (404, 405, 501):
+                        reason = "unsupported_model_listing"
+                    else:
+                        reason = _http_error_reason(response)
                 raise APIError(f"HTTP error {response.status}", attempt, reason)
             with response:
-                result, raw, first_token, first_content = _read_response(response, started, attempt, bool(payload.get("stream")))
+                result, raw, first_token, first_content, reasoning_seconds = _read_response(
+                    response, started, attempt, stream)
             if expired.is_set() or time.monotonic() >= deadline:
                 raise APIError("Total request timeout", attempt, "total_timeout")
-            safe_raw, raw_redacted = _safe_raw_response(raw, result, api_key, bool(payload.get("stream")))
+            if payload is None:
+                return result
+            safe_raw, raw_redacted = _safe_raw_response(raw, result, api_key, stream)
             return {"response": result, "raw_response": safe_raw, "raw_response_redacted": raw_redacted,
                     "duration_seconds": time.monotonic() - started, "first_token_seconds": first_token,
-                    "first_content_seconds": first_content, "attempts": attempt}
+                    "first_content_seconds": first_content, "reasoning_seconds": reasoning_seconds, "attempts": attempt}
         except APIError:
             if time.monotonic() >= deadline or (timer is not None and expired.is_set()):
                 raise APIError("Total request timeout", attempt, "total_timeout") from None

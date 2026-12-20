@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from llm_coding_bench.api import APIError
 from llm_coding_bench.cli import _configuration, _redact, main
 from llm_coding_bench.sandbox import SandboxError
 
@@ -30,7 +31,32 @@ def working_directory(path):
         os.chdir(previous)
 
 
+class DiscoveryTests(unittest.TestCase):
+    def test_listing_timeout_and_redaction(self):
+        with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
+                os.environ, {"BENCH_MODEL": "alias", "BENCH_API_KEY": "private-key"}, clear=True), patch(
+                "llm_coding_bench.cli.list_models") as discover, patch(
+                "llm_coding_bench.cli.execute_task", side_effect=fake_task) as execute, contextlib.redirect_stderr(io.StringIO()) as errors:
+            discover.side_effect = APIError("Timed out", 1, "total_timeout")
+            self.assertEqual(main(["--list-models"]), 2)
+            self.assertFalse(Path("results").exists())
+            self.assertEqual(main(["--task", "python-review-overlay"]), 0)
+            self.assertEqual(execute.call_args.args[1]["model"], "alias")
+            self.assertIn("Warning: /models failed (total_timeout)", errors.getvalue())
+            discover.side_effect = None
+            discover.return_value = ["org/private-key"]
+            self.assertEqual(main(["--task", "python-review-overlay", "--label", "mapped"]), 0)
+            self.assertEqual(execute.call_args.args[1]["model"], "org/private-key")
+            path = next(Path("results").glob("*_mapped_*.json"))
+            self.assertEqual(json.loads(path.read_text())["model"]["request_id"], "org/*")
+            self.assertNotIn("private-key", path.with_suffix(".md").read_text())
+            self.assertNotIn("private-key", errors.getvalue())
+
+
 class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("llm_coding_bench.cli._check_model", side_effect=lambda url, key, timeout, model: model))
+
     def test_redaction_marker_cannot_reveal_or_repeat_key(self):
         once = _redact("beforeREDACTEDafter", "REDACTED", True)
         self.assertEqual(once, "before*after")
@@ -42,7 +68,7 @@ class CliTests(unittest.TestCase):
                 os.environ, {"BENCH_MODEL": "env-model", "BENCH_BASE_URL": "http://env/v1",
                              "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": "9", "OPENAI_API_KEY": "wrong"}, clear=True):
             expected = {"BENCH_MODEL": "env-model", "BENCH_BASE_URL": "http://env/v1",
-                        "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": 600}
+                        "BENCH_API_KEY": "env-secret", "BENCH_TIMEOUT": 600, "BENCH_REASONING": ""}
             self.assertEqual(_configuration(), expected)
             Path("config.toml").write_text('BENCH_MODEL = "$BENCH_MODEL"\nBENCH_BASE_URL = ""\nBENCH_API_KEY = ""\n')
             self.assertEqual(_configuration(), {**expected, "BENCH_BASE_URL": "", "BENCH_API_KEY": ""})
@@ -51,6 +77,41 @@ class CliTests(unittest.TestCase):
             Path("config.toml").write_text('temperature = 1\n')
             with self.assertRaises(ValueError):
                 _configuration()
+
+    def test_reasoning_precedence_and_omission(self):
+        with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
+                os.environ, {"BENCH_MODEL": "fixture", "BENCH_REASONING": "low"}, clear=True):
+            for setting, flags, effort in (("$BENCH_REASONING", [], "low"), ("high", [], "high"),
+                                            ("max", [], "max"), ("xhigh", ["--reasoning", "max"], "max"),
+                                            ("medium", ["--reasoning", "none"], "none"), ("", [], "")):
+                with self.subTest(setting=setting, flags=flags):
+                    Path("config.toml").write_text(f'BENCH_REASONING = "{setting}"\n')
+                    with patch("llm_coding_bench.cli.execute_task", side_effect=fake_task) as execute:
+                        self.assertEqual(main(["--task", "python-review-overlay", *flags]), 0)
+                    connection = execute.call_args.args[1]
+                    prefix = "fixture_python-review-overlay_"
+                    if effort:
+                        prefix += effort + "_"
+                    path = next(Path("results").glob(prefix + "[0-9]*.json"))
+                    policy = json.loads(path.read_text())["request_policy"]
+                    report = path.with_suffix(".md").read_text(encoding="utf-8")
+                    if effort:
+                        self.assertEqual(connection["reasoning_effort"], effort)
+                        self.assertEqual(policy["reasoning_effort"], effort)
+                        self.assertIn(f"Requested reasoning effort: `{effort}`", report)
+                    else:
+                        self.assertNotIn("reasoning_effort", connection)
+                        self.assertNotIn("reasoning_effort", policy)
+                        self.assertNotIn("Requested reasoning effort", report)
+
+    def test_invalid_reasoning_fails_before_discovery(self):
+        with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
+                os.environ, {"BENCH_MODEL": "fixture"}, clear=True), patch("llm_coding_bench.cli._check_model") as check:
+            for value in ('"maximum"', 'true'):
+                Path("config.toml").write_text(f"BENCH_REASONING = {value}\n")
+                self.assertEqual(main([]), 2)
+            check.assert_not_called()
+            self.assertFalse(Path("results").exists())
 
     def test_timeout_requires_positive_integer_and_reaches_request_policy(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
@@ -224,7 +285,8 @@ class CliTests(unittest.TestCase):
                    ["--language", "go", "--task", "go-health-gate"],
                    ["--language", "not-a-language"], ["--task", "not-a-task"],
                    ["--language", "bash"], ["--language", "typescript"],
-                   ["--language", "smoke"], ["--task", "smoke"])
+                   ["--language", "smoke"], ["--task", "smoke"], ["--model", "  "],
+                   ["--list-models", "--model", "fixture"], ["--list-models", "--smoke"])
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "fixture"}, clear=True):
             for args in invalid:
@@ -237,7 +299,7 @@ class CliTests(unittest.TestCase):
                     execute.assert_not_called()
                     self.assertFalse(Path("results").exists())
 
-    def test_five_consecutive_api_errors_stop_before_next_task(self):
+    def test_first_api_error_stops_before_next_task(self):
         def unavailable(task, connection, sandbox_runner):
             record = fake_task(task, connection, sandbox_runner)
             record.update(status="API Error", reason="connect_timeout", api_attempts=3, responses=[])
@@ -248,33 +310,36 @@ class CliTests(unittest.TestCase):
                 os.environ, {"BENCH_MODEL": "fixture"}, clear=True), patch(
                 "llm_coding_bench.cli.execute_task", side_effect=unavailable) as execute, contextlib.redirect_stderr(error):
             self.assertEqual(main(["--language", "go"]), 2)
-            self.assertEqual(execute.call_count, 5)
+            self.assertEqual(execute.call_count, 1)
             path = next(Path("results").glob("*.json"))
             result = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "Incomplete")
-            self.assertEqual([t["status"] for t in result["tasks"]], ["API Error"] * 5 + ["Skipped"] * 5)
+            self.assertEqual([t["status"] for t in result["tasks"]], ["API Error"] + ["Skipped"] * 9)
             self.assertIsNone(result["scores"]["overall"]["percent"])
-            self.assertIn("5 consecutive API", result["stop_reason"])
+            self.assertIn(result["tasks"][0]["id"], result["stop_reason"])
+            self.assertIn("connect_timeout", result["stop_reason"])
             self.assertIn(result["stop_reason"], error.getvalue())
             self.assertIn(result["stop_reason"], path.with_suffix(".md").read_text(encoding="utf-8"))
 
-    def test_successful_reply_resets_streak_even_if_task_fails(self):
-        for status, expected_calls in (("Failed", 10), ("API Error", 9)):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
-                    os.environ, {"BENCH_MODEL": "fixture"}, clear=True):
-                def evaluate(task, connection, sandbox_runner):
-                    record = fake_task(task, connection, sandbox_runner)
-                    record.update(status="API Error", reason="transport_error", responses=[])
-                    if execute.call_count == 5:
-                        record.update(status=status, responses=[{"attempts": 1, "duration_seconds": 0.1}])
-                    return record
+    def test_transport_error_after_tool_reply_stops_and_preserves_previous_results(self):
+        def evaluate(task, connection, sandbox_runner):
+            record = fake_task(task, connection, sandbox_runner)
+            if execute.call_count == 2:
+                record.update(status="Failed", reason="incorrect_tool_result")
+            elif execute.call_count == 3:
+                record.update(status="API Error", reason="transport_error",
+                              responses=[{"attempts": 1, "duration_seconds": 0.1}])
+            return record
 
-                with patch("llm_coding_bench.cli.execute_task", side_effect=evaluate) as execute:
-                    self.assertEqual(main(["--language", "json"]), 2)
-                self.assertEqual(execute.call_count, expected_calls)
-                result = json.loads(next(Path("results").glob("*.json")).read_text(encoding="utf-8"))
-                self.assertEqual(result["tasks"][4]["status"], status)
-                self.assertIn("stop_reason", result)
+        with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
+                os.environ, {"BENCH_MODEL": "fixture"}, clear=True), patch(
+                "llm_coding_bench.cli.execute_task", side_effect=evaluate) as execute:
+            self.assertEqual(main(["--language", "json"]), 2)
+            self.assertEqual(execute.call_count, 3)
+            result = json.loads(next(Path("results").glob("*.json")).read_text(encoding="utf-8"))
+            self.assertEqual([t["status"] for t in result["tasks"]],
+                             ["Passed", "Failed", "API Error"] + ["Skipped"] * 7)
+            self.assertIn("transport_error", result["stop_reason"])
 
     def test_interrupt_saves_completed_tasks_and_incomplete_report(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(

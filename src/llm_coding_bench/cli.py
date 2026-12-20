@@ -12,12 +12,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .api import APIError, CONNECT_TIMEOUT, list_models
 from .results import dataset_hash, performance_totals, report, score_details, score_groups, write_json, write_text
 from .runner import SYSTEM_PROMPT, execute_task
 from .sandbox import SandboxError, ensure_image, run_candidate
 from .scoring import output_matches
 
-_MAX_CONSECUTIVE_API_ERRORS = 5
+_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def _sandbox(task, source, dataset, image_id):
@@ -98,21 +99,21 @@ def _redact(value, secret, sensitive=False):
 
 
 def _configuration(path=Path("config.toml")):
-    """Resolve the documented connection keys and request timeout."""
+    """Resolve the connection settings and request policy."""
     values = {}
     if path.exists():
         values = tomllib.loads(path.read_text(encoding="utf-8"))
-    names = {"BENCH_MODEL", "BENCH_BASE_URL", "BENCH_API_KEY", "BENCH_TIMEOUT"}
-    if set(values) - names:
+    defaults = {"BENCH_MODEL": "", "BENCH_BASE_URL": "http://127.0.0.1:8000/v1", "BENCH_API_KEY": "",
+                "BENCH_REASONING": ""}
+    if values.keys() - defaults.keys() - {"BENCH_TIMEOUT"}:
         raise ValueError("config.toml contains unsupported keys")
-    defaults = {"BENCH_MODEL": "", "BENCH_BASE_URL": "http://127.0.0.1:8000/v1", "BENCH_API_KEY": ""}
     result = {}
     for name, default in defaults.items():
         value = values.get(name)
         if value is None or value == "$" + name:
             value = os.environ.get(name, default)
         if not isinstance(value, str):
-            raise ValueError("connection values must be strings")
+            raise ValueError(f"{name} must be a string")
         result[name] = value
     timeout = values.get("BENCH_TIMEOUT", 600)
     if type(timeout) is not int or timeout <= 0:
@@ -163,10 +164,12 @@ def _slug(value, maximum):
     return value[:maximum]
 
 
-def _new_result_paths(directory, model, mode, label, started_at):
+def _new_result_paths(directory, model, mode, label, started_at, reasoning):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = started_at.strftime("%Y%m%d_%H%M%S")
     pieces = [_slug(model, 48), _slug(mode, 80)]
+    if reasoning:
+        pieces.append(reasoning)
     if label:
         pieces.append(_slug(label, 32))
     stem = "_".join([*pieces, stamp])
@@ -216,29 +219,73 @@ def _progress(index, total, task, records):
     print(f"[{index}/{total}] {task['id']} {task['status']}{detail} {duration} {speed_text} passed {passed}/{index}", flush=True)
 
 
+def _check_model(base_url, key, timeout, model):
+    """Resolve the wire ID without changing the model name used in reports."""
+    try:
+        models = list_models(base_url, key, timeout)
+    except APIError as exc:
+        if exc.reason == "validation":
+            raise
+        print(f"Warning: /models failed ({exc.reason}); using the configured model ID without verification.",
+              file=sys.stderr)
+        return model
+    if not models:
+        print("Warning: /models returned no models; using the configured model ID without verification.",
+              file=sys.stderr)
+        return model
+    if model in models:
+        return model
+    if len(models) == 1:
+        warning = f"Warning: requesting the only available model {models[0]!r}; reporting results as {model!r}."
+        print(_redact(warning, key, True), file=sys.stderr)
+        return models[0]
+    available = "\n".join(models)
+    raise ValueError(f"Unknown model {model!r}. Available models:\n{available}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="llm-coding-bench")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--smoke", action="store_true")
     modes.add_argument("--language")
     modes.add_argument("--task")
+    modes.add_argument("--list-models", action="store_true", help="List available model IDs and exit")
+    parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL for this run")
+    parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
+                        help="Override BENCH_REASONING (omit both to use the server default)")
     parser.add_argument("--label")
     parser.add_argument("--rebuild", action="store_true")
     args = parser.parse_args(argv)
+    if args.list_models and (args.model is not None or args.reasoning is not None or args.label is not None or args.rebuild):
+        parser.error("--list-models cannot be combined with run options")
     key = os.environ.get("BENCH_API_KEY", "")
     try:
         config = _configuration()
         key = config["BENCH_API_KEY"]
         if "\r" in key or "\n" in key:
             raise ValueError("BENCH_API_KEY must be a valid HTTP header value")
-        model = config["BENCH_MODEL"].strip()
-        if not model:
-            raise ValueError("BENCH_MODEL must be set")
-        model.encode("utf-8")
         base_url = config["BENCH_BASE_URL"]
         url = urllib.parse.urlsplit(base_url)
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
             raise ValueError("BENCH_BASE_URL must be HTTP(S) without credentials, query, or fragment")
+        discovery_timeout = min(CONNECT_TIMEOUT, config["BENCH_TIMEOUT"])
+        if args.list_models:
+            models = list_models(base_url, key, discovery_timeout)
+            if not models:
+                raise ValueError("The API returned no available models")
+            for model_id in models:
+                print(_redact(model_id, key, True))
+            return 0
+        model = args.model
+        if model is None:
+            model = config["BENCH_MODEL"]
+        model = model.strip()
+        if not model:
+            raise ValueError("BENCH_MODEL must be set or supplied with --model")
+        model.encode("utf-8")
+        reasoning = args.reasoning or config["BENCH_REASONING"].strip()
+        if reasoning and reasoning not in _REASONING_EFFORTS:
+            raise ValueError("BENCH_REASONING must be empty or one of: " + ", ".join(_REASONING_EFFORTS))
         dataset = Path(__file__).resolve().parents[2] / "benchmarks"
         manifest, all_tasks = load_dataset(dataset)
         if args.language is not None and not args.language:
@@ -253,12 +300,13 @@ def main(argv=None):
         elif args.task:
             mode = args.task
         tasks = select_tasks(manifest, all_tasks, mode, args.language, args.task)
+        request_model = _check_model(base_url, key, discovery_timeout, model)
         label = _redact(args.label, key, True)
         safe_model = _redact(model, key, True)
         fingerprint = dataset_hash(dataset)
         started_at = datetime.now(timezone.utc).astimezone()
-        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at)
-        connection = {"model": model, "base_url": base_url, "api_key": key,
+        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at, reasoning)
+        connection = {"model": request_model, "base_url": base_url, "api_key": key,
                       "timeout": config["BENCH_TIMEOUT"]}
         result = {"schema_version": "3.0", "benchmark_version": __version__,
                   "dataset": {"version": manifest["version"], "sha256": fingerprint,
@@ -266,10 +314,14 @@ def main(argv=None):
                   "mode": mode, "filters": {"language": args.language, "task": args.task},
                   "status": "Incomplete", "label": label,
                   "started_at": started_at.isoformat(),
-                  "model": {"id": safe_model, "base_url": _redact(base_url, key, True)},
+                  "model": {"id": safe_model, "request_id": _redact(request_model, key, True),
+                            "base_url": _redact(base_url, key, True)},
                   "request_policy": {"stream": True, "stream_options": {"include_usage": True},
                                      "timeout": config["BENCH_TIMEOUT"], "connect_timeout": 10, "retries": 2},
                   "system_prompt": SYSTEM_PROMPT, "environment": {"docker": None}, "tasks": []}
+        if reasoning:
+            connection["reasoning_effort"] = reasoning
+            result["request_policy"]["reasoning_effort"] = reasoning
         records = []
         started = time.monotonic()
         image_error = None
@@ -305,20 +357,17 @@ def main(argv=None):
             write_text(markdown, report(safe))
 
         save()
-        consecutive_api_errors = 0
         try:
             for task in tasks:
                 display_id = _redact(task["id"], key, True)
                 print(f"[{len(records) + 1}/{len(tasks)}] {display_id} running", flush=True)
                 record = execute_task(task, connection, sandbox_runner)
                 records.append(record)
-                # A multi-turn task can receive valid replies before its final request fails.
-                if record["status"] != "API Error" or record.get("responses"):
-                    consecutive_api_errors = 0
                 if record["status"] == "API Error":
-                    consecutive_api_errors += 1
-                if consecutive_api_errors == _MAX_CONSECUTIVE_API_ERRORS:
-                    result["stop_reason"] = f"{consecutive_api_errors} consecutive API request failures"
+                    if reasoning and record["reason"] == "reasoning_effort_rejected":
+                        result["stop_reason"] = f"API rejected reasoning_effort={reasoning}"
+                    else:
+                        result["stop_reason"] = f"API Error on {display_id} ({record['reason']})"
                 save()
                 _progress(len(records), len(tasks), _redact(record, key), records)
                 if "stop_reason" in result:
@@ -336,7 +385,9 @@ def main(argv=None):
             print(f"{name}: {value} ({score['passed']}/{score['total']}, unresolved {score['unresolved']})")
         performance = result["performance"]
         for name in ("suite_duration_seconds", "api_duration_seconds", "prompt_tokens", "completion_tokens",
-                     "reasoning_tokens", "total_tokens", "mean_client_tokens_per_second", "mean_server_tokens_per_second"):
+                     "reasoning_seconds", "reasoning_seconds_observed", "reasoning_requests_observed",
+                     "reasoning_tokens", "reasoning_token_ratio", "total_tokens",
+                     "mean_client_tokens_per_second", "mean_server_tokens_per_second"):
             value = performance.get(name)
             if value is None:
                 value = "N/A"
@@ -344,6 +395,9 @@ def main(argv=None):
         if result["status"] != "Complete":
             return 2
         return 0
+    except APIError as exc:
+        print(f"Error querying /models: {_redact(str(exc), key, True)}", file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
         print(f"Error: {_redact(str(exc), key, True)}", file=sys.stderr)
         return 2

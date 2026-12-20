@@ -30,7 +30,9 @@ class ResultsTests(unittest.TestCase):
                   "metrics": {"request_attempts": 1, "request_count": 1, "api_duration_seconds": 2.0,
                               "sandbox_duration_seconds": 0.4, "first_token_seconds": [0.2],
                               "first_content_seconds": [0.4], "prompt_tokens": 10, "completion_tokens": 5,
-                              "reasoning_tokens": 2, "total_tokens": 15, "task_completion_seconds": 2.4}}]
+                              "reasoning_tokens": 2, "reasoning_seconds": 0.2, "reasoning_token_ratio": 0.4,
+                              "reasoning_seconds_observed": 0.2, "reasoning_requests_observed": 1,
+                              "total_tokens": 15, "task_completion_seconds": 2.4}}]
         result = {"model": {"id": "fixture", "base_url": "http://example/v1"},
                   "dataset": {"sha256": "hash"}, "tasks": tasks,
                   "mode": "go", "filters": {"language": "go", "task": None}, "status": "Complete",
@@ -50,6 +52,38 @@ class ResultsTests(unittest.TestCase):
         self.assertNotIn("private model answer", text)
         self.assertNotIn("private raw response", text)
         self.assertEqual(result["performance"]["total_tokens"], 15)
+        self.assertIn("| reasoning_token_ratio | 40.00% |", text)
+        self.assertIn("| reasoning_seconds | 0.200 |", text)
+        self.assertIn("| 0.200 | 2 | 40.00% | 0.200 | 1 |", text)
+        self.assertIn("| reasoning_seconds_observed | 0.200 |", text)
+        self.assertIn("| reasoning_requests_observed | 1 |", text)
+
+    def test_partial_reasoning_aggregation_counts_requests_not_tasks(self):
+        partial = {"metrics": {"request_attempts": 3, "request_count": 3, "reasoning_seconds": None,
+                               "reasoning_seconds_observed": 30, "reasoning_requests_observed": 2}}
+        complete = {"metrics": {"request_attempts": 1, "request_count": 1, "reasoning_seconds": 4,
+                                "reasoning_seconds_observed": 4, "reasoning_requests_observed": 1}}
+        missing = {"metrics": {"request_attempts": 1, "request_count": 1, "reasoning_seconds": None,
+                               "reasoning_seconds_observed": None, "reasoning_requests_observed": 0}}
+        totals = performance_totals([partial, complete, missing, {"status": "Skipped"}])
+        self.assertIsNone(totals["reasoning_seconds"])
+        self.assertEqual(totals["reasoning_seconds_observed"], 34)
+        self.assertEqual(totals["reasoning_requests_observed"], 3)
+        empty = performance_totals([missing])
+        self.assertIsNone(empty["reasoning_seconds_observed"])
+        self.assertEqual(empty["reasoning_requests_observed"], 0)
+
+    def test_reasoning_aggregate_is_weighted_and_missing_is_unknown(self):
+        first = {"metrics": {"request_attempts": 1, "completion_tokens": 10, "reasoning_tokens": 5, "reasoning_seconds": 2}}
+        second = {"metrics": {"request_attempts": 1, "completion_tokens": 90, "reasoning_tokens": 5, "reasoning_seconds": 3}}
+        totals = performance_totals([first, second, {"status": "Skipped"}])
+        self.assertEqual(totals["reasoning_seconds"], 5)
+        self.assertEqual(totals["reasoning_token_ratio"], 0.1)
+        missing = {"metrics": {"request_attempts": 1, "completion_tokens": 0, "reasoning_tokens": 0}}
+        self.assertIsNone(performance_totals([missing])["reasoning_token_ratio"])
+        self.assertIsNone(performance_totals([first, missing])["reasoning_seconds"])
+        del missing["metrics"]["reasoning_tokens"]
+        self.assertIsNone(performance_totals([first, missing])["reasoning_token_ratio"])
 
     def test_json_saves_unpaired_surrogates_without_aborting(self):
         with tempfile.TemporaryDirectory() as temp:

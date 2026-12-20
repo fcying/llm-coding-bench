@@ -1,4 +1,6 @@
 BENCH_MODEL = "$BENCH_MODEL"
 BENCH_BASE_URL = "$BENCH_BASE_URL"
 BENCH_API_KEY = "$BENCH_API_KEY"
+# Leave unset for the server default. "none" explicitly requests no reasoning.
+BENCH_REASONING = "$BENCH_REASONING"
 BENCH_TIMEOUT = 600
