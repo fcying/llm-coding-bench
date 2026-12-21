@@ -5,15 +5,20 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import sys
 import threading
 import time
 import urllib.parse
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 DEFAULT_TIMEOUT = 600
 CONNECT_TIMEOUT = 10
+STREAM_IDLE_TIMEOUT = 120
 MAX_RETRIES = 2
 
+_RETRYABLE_HTTP = {408, 429, 500, 502, 503, 504}
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_LINE_BYTES = 1024 * 1024
 _DNS_LOCK = threading.Lock()
@@ -100,9 +105,25 @@ class APIError(Exception):
         super().__init__(f"{message} (attempts: {attempts})")
         self.attempts = attempts
         self.reason = reason
+        self.failed_attempts: list[dict[str, Any]] = []
 
 
-def _http_error_reason(response) -> str:
+def _retry_delay(retry_after: str | None, attempt: int) -> float:
+    if retry_after:
+        value = retry_after.strip()
+        if value.isascii() and value.isdigit():
+            return float(value)
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(0.0, when.timestamp() - time.time())
+        except (ValueError, OverflowError, OSError):
+            pass
+    return 2 ** (attempt - 1)
+
+
+def _http_error_reason(response, progress, started) -> str:
     if not 400 <= response.status < 500:
         return "http_error"
     body = bytearray()
@@ -112,6 +133,8 @@ def _http_error_reason(response) -> str:
             if not part:
                 break
             body.extend(part)
+            progress["bytes_received"] = len(body)
+            progress["last_data_seconds"] = time.monotonic() - started
     except TimeoutError:
         raise
     except (OSError, http.client.HTTPException):
@@ -199,6 +222,8 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
                         visible = True
                     else:
                         reasoning = True
+        if delta.get("function_call") is not None:
+            end_reasoning = True
         tools = delta.get("tool_calls", [])
         if not isinstance(tools, list):
             raise APIError("Invalid tool calls in streaming response", attempts)
@@ -235,7 +260,7 @@ def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -
     return generated, visible, reasoning, visible or end_reasoning
 
 
-def _read_response(response, started: float, attempts: int, stream: bool):
+def _read_response(response, started: float, attempts: int, stream: bool, progress=None):
     raw = bytearray()
     pending = bytearray()
     event: list[str] = []
@@ -245,9 +270,10 @@ def _read_response(response, started: float, attempts: int, stream: bool):
     reasoning_start = None
     reasoning_seconds = None
     done = False
+    pre_answer = True
 
     def process_line(line: bytes) -> bool:
-        nonlocal first_token, first_content, reasoning_start, reasoning_seconds
+        nonlocal first_token, first_content, reasoning_start, reasoning_seconds, pre_answer
         try:
             text = line.decode("utf-8").rstrip("\r\n")
         except UnicodeDecodeError:
@@ -261,6 +287,9 @@ def _read_response(response, started: float, attempts: int, stream: bool):
                 return True
             chunk = _decode_json(data, attempts)
             generated, visible, reasoning, end_reasoning = _merge_chunk(result, chunk, attempts)
+            # End markers include refusals and even ID-only tool call fragments.
+            if end_reasoning:
+                pre_answer = False
             now = time.monotonic() - started
             # Measure explicit reasoning spans only, not prefill, keepalives or the usage trailer.
             if reasoning and reasoning_start is None:
@@ -271,8 +300,12 @@ def _read_response(response, started: float, attempts: int, stream: bool):
                 reasoning_start = None
             if generated and first_token is None:
                 first_token = now
+                if progress is not None:
+                    progress["first_token_seconds"] = now
             if visible and first_content is None:
                 first_content = now
+                if progress is not None:
+                    progress["first_content_seconds"] = now
         elif text.startswith("data:"):
             value = text[5:]
             if value.startswith(" "):
@@ -283,10 +316,26 @@ def _read_response(response, started: float, attempts: int, stream: bool):
         return False
 
     while not done:
-        data = response.read1(8192)
+        try:
+            data = response.read1(8192)
+        except TimeoutError:
+            # An unfinished SSE event could already contain answer or tool data.
+            if stream and raw and progress is not None:
+                progress["pre_answer_idle"] = pre_answer and not pending and not event
+            raise
         if not data:
             break
         raw.extend(data)
+        if progress is not None:
+            progress["bytes_received"] = len(raw)
+            received = time.monotonic() - started
+            previous = progress["last_data_seconds"]
+            if stream and previous is not None:
+                gap = received - previous
+                peak = progress["max_stream_idle_seconds"]
+                if peak is None or gap > peak:
+                    progress["max_stream_idle_seconds"] = gap
+            progress["last_data_seconds"] = received
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise APIError("API response exceeds size limit", attempts)
         if not stream:
@@ -436,7 +485,7 @@ def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bo
 
 
 def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> dict[str, Any]:
-    """Send a chat request within one total budget, retrying connection failures only."""
+    """Retry transient failures before streaming data within one total budget."""
     if not isinstance(payload, dict):
         raise APIError("payload must be a dictionary", reason="validation")
     return _request(base_url, api_key, payload, timeout, retries)
@@ -501,10 +550,18 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
     deadline = started + timeout
+    failures = []
     for attempt in range(1, retries + 2):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise APIError("Total request timeout", attempt - 1, "total_timeout")
+            error = APIError("Total request timeout", attempt - 1, "total_timeout")
+            error.failed_attempts = failures
+            raise error
+        progress = {"attempt": attempt, "http_status": None, "bytes_received": 0,
+                    "first_token_seconds": None, "first_content_seconds": None, "last_data_seconds": None,
+                    "max_stream_idle_seconds": None}
+        retry_after = None
+        idle_limit = False
         cls = http.client.HTTPConnection
         if parsed.scheme == "https":
             cls = http.client.HTTPSConnection
@@ -526,7 +583,7 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
             sock.settimeout(remaining)
             expired = threading.Event()
 
-            def stop_request():
+            def stop_request(sock=sock, expired=expired):
                 expired.set()
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -536,20 +593,27 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
             timer = threading.Timer(remaining, stop_request)
             timer.daemon = True
             timer.start()
-            phase = "headers"
+            phase = "send"
             conn.request(method, path, body=body, headers=headers)
-            response = conn.getresponse()
-            phase = "response"
-            if response.status < 200 or response.status >= 300:
-                with response:
-                    if payload is None and response.status in (404, 405, 501):
+            phase = "headers"
+            if stream and deadline - time.monotonic() > STREAM_IDLE_TIMEOUT:
+                sock.settimeout(STREAM_IDLE_TIMEOUT)
+                idle_limit = True
+            with conn.getresponse() as response:
+                progress["http_status"] = response.status
+                if not 200 <= response.status < 300:
+                    phase = "http_error"
+                    if response.status in _RETRYABLE_HTTP:
+                        retry_after = response.getheader("Retry-After")
+                        reason = "http_error"
+                    elif payload is None and response.status in (404, 405, 501):
                         reason = "unsupported_model_listing"
                     else:
-                        reason = _http_error_reason(response)
-                raise APIError(f"HTTP error {response.status}", attempt, reason)
-            with response:
+                        reason = _http_error_reason(response, progress, started)
+                    raise APIError(f"HTTP error {response.status}", attempt, reason)
+                phase = "response"
                 result, raw, first_token, first_content, reasoning_seconds = _read_response(
-                    response, started, attempt, stream)
+                    response, started, attempt, stream, progress)
             if expired.is_set() or time.monotonic() >= deadline:
                 raise APIError("Total request timeout", attempt, "total_timeout")
             if payload is None:
@@ -557,23 +621,50 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
             safe_raw, raw_redacted = _safe_raw_response(raw, result, api_key, stream)
             return {"response": result, "raw_response": safe_raw, "raw_response_redacted": raw_redacted,
                     "duration_seconds": time.monotonic() - started, "first_token_seconds": first_token,
-                    "first_content_seconds": first_content, "reasoning_seconds": reasoning_seconds, "attempts": attempt}
-        except APIError:
-            if time.monotonic() >= deadline or (timer is not None and expired.is_set()):
-                raise APIError("Total request timeout", attempt, "total_timeout") from None
-            raise
+                    "first_content_seconds": first_content, "reasoning_seconds": reasoning_seconds, "attempts": attempt,
+                    "max_stream_idle_seconds": progress["max_stream_idle_seconds"], "failed_attempts": failures}
+        except APIError as exc:
+            error = exc
         except (OSError, http.client.HTTPException) as exc:
-            if (time.monotonic() >= deadline or (timer is not None and expired.is_set())
-                    or (phase != "connect" and isinstance(exc, TimeoutError))):
-                raise APIError("Total request timeout", attempt, "total_timeout") from None
-            reason = "transport_error"
+            error = APIError("API transport failure", attempt, "transport_error")
             if isinstance(exc, TimeoutError):
-                reason = "connect_timeout"
-            if phase == "connect" and attempt <= retries:
-                continue
-            raise APIError("API transport failure", attempt, reason) from None
+                if phase == "connect":
+                    error = APIError("Connection timeout", attempt, "connect_timeout")
+                elif idle_limit and phase in ("headers", "response"):
+                    if progress["bytes_received"]:
+                        error = APIError("Stream idle timeout", attempt, "stream_idle_timeout")
+                    else:
+                        error = APIError("Initial response timeout", attempt, "response_timeout")
+                elif phase == "http_error" and idle_limit:
+                    error = APIError(f"HTTP error {progress['http_status']}", attempt, "http_error")
+                else:
+                    error = APIError("Total request timeout", attempt, "total_timeout")
         finally:
             if timer is not None:
                 timer.cancel()
             conn.close()
+
+        now = time.monotonic()
+        if now >= deadline or (timer is not None and expired.is_set()):
+            error = APIError("Total request timeout", attempt, "total_timeout")
+        progress.update(reason=error.reason, elapsed_seconds=now - started)
+        failures.append(progress)
+        error.failed_attempts = failures
+        delay = 0.0
+        cause = error.reason
+        retry = phase == "connect" and error.reason in ("connect_timeout", "transport_error")
+        if error.reason == "response_timeout":
+            retry = True
+        elif error.reason == "stream_idle_timeout":
+            retry = progress.get("pre_answer_idle", False)
+        elif error.reason == "http_error" and progress["http_status"] in _RETRYABLE_HTTP:
+            retry = True
+            delay = _retry_delay(retry_after, attempt)
+            cause = f"HTTP {progress['http_status']}"
+        if not retry or attempt > retries or delay >= deadline - now:
+            raise error from None
+        message = f"API retry {attempt}/{retries}: {cause}, waiting {delay:g}s"
+        print(_redact(message, api_key), file=sys.stderr, flush=True)
+        if delay:
+            time.sleep(delay)
     raise AssertionError("unreachable")

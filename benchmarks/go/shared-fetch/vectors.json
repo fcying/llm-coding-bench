@@ -51,6 +51,22 @@
     {
       "input": "SUB a x\nFORGET x\nSUB b x\nFORGET x\nRETRY b\nREAD b\nCHECK a\n",
       "expected": "START a\nDETACHED\nSTART b\nDETACHED\nSENT\nERROR\nRUNNING\n"
+    },
+    {
+      "input": "SUB b x a\nSUB a x\nSUB b x a\nSUB c y b\nSUB d x c\nSUB e y\nSUB a y z\nFINISH a OK\nREAD a\nREAD b\nREAD c\nREAD d\nREAD e\nSUB f x a\nSUB f x\nCHECK a\nCHECK c\nFINISH c ERROR\nREAD e\nCANCEL d\nREAD d\n",
+      "expected": "MISS\nSTART a\nJOIN a\nSTART c\nJOIN a\nJOIN c\nDUP\nSENT\nOK\nOK\nCLOSED\nOK\nWAIT\nMISS\nSTART f\nSTOPPED\nRUNNING\nSENT\nERROR\nMISS\nCLOSED\n"
+    },
+    {
+      "input": "SUB a x\nFORGET x\nSUB b x\nRETRY a\nSUB c x a\nSUB d y c\nFORGET x\nSUB e x\nRETRY b\nREAD a\nREAD b\nREAD c\nREAD d\nCHECK d\nCANCEL e\nCHECK e\nFINISH e OK\nREAD b\nREAD e\nREAD a\n",
+      "expected": "START a\nDETACHED\nSTART b\nSENT\nJOIN b\nSTART d\nDETACHED\nSTART e\nSENT\nERROR\nWAIT\nCLOSED\nCLOSED\nSTOPPED\nCANCELED\nRUNNING\nSENT\nOK\nCLOSED\nCLOSED\n"
+    },
+    {
+      "input": "SUB p y\nSUB a x p\nSUB b y a\nFORGET x\nSUB c x\nRETRY a\nCANCEL c\nCHECK c\nCANCEL p\nCHECK c\nCHECK p\nREAD a\nREAD b\nREAD p\nCANCEL b\nSUB a y\nSUB d x\nFINISH c ERROR\nREAD d\n",
+      "expected": "START p\nSTART a\nJOIN p\nDETACHED\nSTART c\nSENT\nCANCELED\nRUNNING\nCANCELED\nSTOPPED\nSTOPPED\nCLOSED\nCLOSED\nCLOSED\nMISS\nDUP\nSTART d\nSTALE\nWAIT\n"
+    },
+    {
+      "input": "SUB p x\nSUB c y p\nFORGET y\nSUB d y\nSUB e z c\nRETRY y\nFORGET x\nSUB q x\nRETRY p\nCHECK c\nREAD c\nFINISH q ERROR\nCHECK c\nCHECK e\nREAD c\nREAD e\nREAD p\nSUB w y\nCANCEL d\nCHECK d\n",
+      "expected": "START p\nSTART c\nDETACHED\nSTART d\nSTART e\nSTALE\nDETACHED\nSTART q\nSENT\nRUNNING\nWAIT\nSENT\nSTOPPED\nSTOPPED\nCLOSED\nCLOSED\nERROR\nJOIN d\nCANCELED\nRUNNING\n"
     }
   ]
 }

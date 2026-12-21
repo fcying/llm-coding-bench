@@ -1,111 +1,107 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {
-    int refs;
-    char bytes[3];
-} Page;
+static char data[5][3];
+static int refs[5], map[4][2];  // page zero means absent
 
-static Page pages[4];
-static int map[4][2] = {{-1,-1}, {-1,-1}, {-1,-1}, {-1,-1}};
-
-static int reserve(void) {
-    for (int i = 0; i < 4; ++i) {
-        if (pages[i].refs == 0) {
-            pages[i].refs = 1;
-            return i;
+static int take(void) {
+    for (int p = 1; p <= 4; ++p)
+        if (!refs[p]) {
+            refs[p] = 1;
+            return p;
         }
-    }
-    return -1;
+    return 0;
 }
 
 static void drop(int h) {
-    for (int j = 0; j < 2; ++j) {
-        int p = map[h][j];
-        if (p >= 0) --pages[p].refs;
-        map[h][j] = -1;
+    for (int i = 0; i < 2; ++i) {
+        int p = map[h][i];
+        if (p) --refs[p];
+        map[h][i] = 0;
     }
 }
 
 static const char *create(int h) {
-    if (map[h][0] >= 0) return "BUSY";
-    for (int j = 0; j < 2; ++j) {
-        int p = reserve();
-        if (p < 0) {
+    if (map[h][0]) return "BUSY";
+    for (int i = 0; i < 2; ++i) {
+        int p = take();
+        if (!p) {
             drop(h);
             return "FULL";
         }
-        memset(pages[p].bytes, '0', 3);
-        map[h][j] = p;
+        map[h][i] = p;
+        memset(data[p], '0', 3);
     }
     return "OK";
 }
 
-static const char *clone_to(int src, int dst) {
-    if (map[src][0] < 0) return "MISSING";
-    if (src == dst) return "OK";
-    drop(dst);
-    for (int j = 0; j < 2; ++j) {
-        map[dst][j] = map[src][j];
-        ++pages[map[dst][j]].refs;
+static const char *share(int s, int d, int half) {
+    if (!map[s][0]) return "MISSING";
+    int a = map[s][0], b = map[s][1];
+    if (half >= 0) {
+        a = map[s][half];
+        b = a;
     }
+    drop(d);
+    map[d][0] = a;
+    map[d][1] = b;
+    ++refs[a];
+    ++refs[b];
     return "OK";
 }
 
-static const char *patch(int h, int pos, const char *word) {
-    if (map[h][0] < 0) return "MISSING";
-    int n = (int)strlen(word);
+static const char *patch(int h, int pos, const char *w) {
+    int *m = map[h];
+    if (!m[0]) return "MISSING";
+    int n = (int)strlen(w);
     if (pos + n > 6) return "RANGE";
     char next[6];
-    for (int j = 0; j < 2; ++j)
-        memcpy(next + 3*j, pages[map[h][j]].bytes, 3);
-    memcpy(next + pos, word, n);
+    for (int i = 0; i < 2; ++i) memcpy(next + 3*i, data[m[i]], 3);
+    memcpy(next + pos, w, n);
 
-    int copy[2] = {-1, -1};
-    for (int j = 0; j < 2; ++j) {
-        Page *old = &pages[map[h][j]];
-        if (old->refs == 1 || !memcmp(old->bytes, next + 3*j, 3)) continue;
-        copy[j] = reserve();
-        if (copy[j] < 0) {
-            if (copy[0] >= 0) --pages[copy[0]].refs;
+    int first = m[0];
+    for (int i = 0; i < 2; ++i) {
+        int p = m[i];
+        if (refs[p] == 1 || !memcmp(data[p], next + 3*i, 3)) continue;
+        int q = take();
+        if (!q) {
+            if (m[0] != first) {
+                --refs[m[0]];
+                ++refs[first];
+                m[0] = first;
+            }
             return "FULL";
         }
+        --refs[p];
+        m[i] = q;
     }
-    for (int j = 0; j < 2; ++j) {
-        if (copy[j] >= 0) {
-            --pages[map[h][j]].refs;
-            map[h][j] = copy[j];
-        }
-        memcpy(pages[map[h][j]].bytes, next + 3*j, 3);
-    }
+    for (int i = 0; i < 2; ++i) memcpy(data[m[i]], next + 3*i, 3);
     return "OK";
 }
 
 int main(void) {
-    char op[6], word[7];
-    int h, arg;
-    while (scanf("%5s", op) == 1) {
-        if (!strcmp(op, "FREE")) {
-            int free_count = 0;
-            for (int i = 0; i < 4; ++i) free_count += pages[i].refs == 0;
-            printf("%d\n", free_count);
+    char line[20];
+    for (;;) {
+        char *input = fgets(line, sizeof line, stdin);
+        if (!input) break;
+        line[strcspn(line, "\n")] = 0;
+        if (line[0] == 'F') {
+            int n = 0;
+            for (int p = 1; p <= 4; ++p) n += !refs[p];
+            printf("%d\n", n);
             continue;
         }
-        if (scanf("%d", &h) != 1) return 1;
-        if (!strcmp(op, "NEW")) puts(create(h));
-        else if (!strcmp(op, "DROP")) {
-            drop(h);
-            puts("OK");
-        } else if (!strcmp(op, "CLONE")) {
-            if (scanf("%d", &arg) != 1) return 1;
-            puts(clone_to(h, arg));
-        } else if (!strcmp(op, "WRITE")) {
-            if (scanf("%d%6s", &arg, word) != 2) return 1;
-            puts(patch(h, arg, word));
-        } else if (map[h][0] < 0) puts("MISSING");
-        else {
-            for (int j = 0; j < 2; ++j) fwrite(pages[map[h][j]].bytes, 1, 3, stdout);
-            putchar('\n');
+        char *args = strchr(line, ' ') + 1;
+        int h = args[0] - '0';
+        switch (line[0]) {
+        case 'N': puts(create(h)); break;
+        case 'D': drop(h); puts("OK"); break;
+        case 'C': puts(share(h, args[2]-'0', -1)); break;
+        case 'T': puts(share(h, args[4]-'0', args[2]-'0')); break;
+        case 'W': puts(patch(h, args[2]-'0', args+4)); break;
+        case 'R':
+            if (!map[h][0]) puts("MISSING");
+            else printf("%.3s%.3s\n", data[map[h][0]], data[map[h][1]]);
         }
     }
     return 0;

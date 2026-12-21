@@ -215,8 +215,11 @@ class RunnerTests(unittest.TestCase):
                                   "completion_tokens_details": {"reasoning_tokens": 2}},
                         "timings": {"predicted_per_second": 7.5}}
             return {"response": response, "raw_response": str(index), "duration_seconds": 2,
-                    "reasoning_seconds": 0.1, "first_token_seconds": 0.1, "first_content_seconds": 0.2, "attempts": 1}
+                    "reasoning_seconds": 0.1, "first_token_seconds": 0.1, "first_content_seconds": 0.2, "attempts": 1,
+                    "max_stream_idle_seconds": [0.4, None, 0.7][index]}
         result = execute_task(TOOL, CONNECTION, request=request)
+        self.assertEqual(result["metrics"]["max_stream_idle_seconds"], [0.4, None, 0.7])
+        self.assertEqual(result["responses"][2]["max_stream_idle_seconds"], 0.7)
         self.assertEqual(result["status"], "Passed")
         self.assertEqual(len(requests[2]["messages"]), 6)
         metrics = result["metrics"]
@@ -372,6 +375,24 @@ class RunnerTests(unittest.TestCase):
         coding = dict(coding, limits=dict(coding["limits"], output_bytes=2))
         result = execute_task(coding, CONNECTION, request=fake_request([{"content": "abc"}]))
         self.assertEqual((result["status"], result["reason"]), ("Failed", "response_too_large"))
+
+    def test_interrupted_turn_retains_timing_but_not_partial_answers(self):
+        error = APIError("stream interrupted", 2, "stream_idle_timeout")
+        error.failed_attempts = [{"reason": "http_error", "http_status": 502},
+                                 {"reason": error.reason, "http_status": 200, "bytes_received": 150,
+                                  "first_token_seconds": 4.2, "first_content_seconds": 5.6, "last_data_seconds": 6.1}]
+
+        def request(*args):
+            raise error
+
+        result = execute_task(REVIEW, CONNECTION, request=request)
+        self.assertEqual(result["status"], "API Error")
+        self.assertEqual(result["requests"][0]["failed_attempts"], error.failed_attempts)
+        self.assertEqual(result["metrics"]["request_attempts"], 2)
+        self.assertEqual(result["metrics"]["first_token_seconds"], [4.2])
+        self.assertEqual(result["metrics"]["first_content_seconds"], [5.6])
+        self.assertEqual(result["metrics"]["max_stream_idle_seconds"], [None])
+        self.assertEqual(result["responses"], [])
 
     def test_only_explicit_backend_tool_evidence_is_unsupported(self):
         def unsupported(base_url, key, payload, timeout, retries):

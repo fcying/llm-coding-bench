@@ -64,7 +64,7 @@ func (p *pool) apply(f []string) {
 	j := p.byID[f[1]]
 	switch f[0] {
 	case "ADD":
-		if j != nil {
+		if j != nil && !j.retired {
 			fmt.Print("DUP")
 			return
 		}

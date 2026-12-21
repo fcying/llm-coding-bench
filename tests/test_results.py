@@ -58,6 +58,7 @@ class ResultsTests(unittest.TestCase):
         self.assertNotIn("| Repeat |", text)
         self.assertNotIn("repeats", result["details"])
         self.assertNotIn("private model answer", text)
+        self.assertNotIn("stream idle", text)
         self.assertNotIn("private raw response", text)
         self.assertEqual(result["performance"]["total_tokens"], 15)
         self.assertIn("| Reasoning share | 40.00% |", text)
@@ -118,6 +119,17 @@ class ResultsTests(unittest.TestCase):
         self.assertIsNone(empty["reasoning_seconds_observed"])
         self.assertEqual(empty["reasoning_requests_observed"], 0)
 
+    def test_stream_idle_uses_one_peak_per_measured_request_and_nearest_rank(self):
+        tasks = [{"metrics": {"request_count": 2, "max_stream_idle_seconds": [19, None]}},
+                 {"metrics": {"request_count": 19, "max_stream_idle_seconds": list(range(19))}}]
+        totals = performance_totals(tasks)
+        text = report({"model": {"id": "test"}, "dataset": {"sha256": "hash"}, "scores": {}, "tasks": [],
+                       "performance": totals})
+        self.assertIn("| Avg. stream idle | 9.500 s (requests: 20/21) |", text)
+        self.assertIn("| P95 stream idle | 18.000 s (requests: 20/21) |", text)
+        self.assertIn("| Max stream idle | 19.000 s (requests: 20/21) |", text)
+        self.assertEqual(performance_totals(tasks[:1])["p95_stream_idle_seconds"], 19)
+
     def test_reasoning_aggregate_is_weighted_and_missing_is_unknown(self):
         first = {"metrics": {"request_attempts": 1, "completion_tokens": 10, "reasoning_tokens": 5, "reasoning_seconds": 2}}
         second = {"metrics": {"request_attempts": 1, "completion_tokens": 90, "reasoning_tokens": 5, "reasoning_seconds": 3}}
@@ -155,6 +167,14 @@ class ResultsTests(unittest.TestCase):
                 write_json(path, {"completed": 2, "score": float("nan")})
             self.assertEqual(json.loads(path.read_text()), {"completed": 1})
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_report_shows_last_interrupted_response_progress(self):
+        failure = {"http_status": 200, "bytes_received": 1500, "first_token_seconds": 4.2, "last_data_seconds": 6.1}
+        task = {"id": "test", "kind": "coding", "status": "API Error", "reason": "stream_idle_timeout",
+                "requests": [{"failed_attempts": [{"http_status": 502}, failure]}]}
+        text = report({"model": {"id": "test"}, "dataset": {"sha256": "hash"}, "scores": {}, "tasks": [task]})
+        self.assertIn("Stream idle timeout (HTTP 200); 1,500 bytes received", text)
+        self.assertIn("first token at 4.20s; last data at 6.10s", text)
 
     def test_results_are_atomic_and_incomplete(self):
         tasks = [{"kind": "coding", "status": "Passed"}, {"kind": "tool", "status": "Unsupported"}]

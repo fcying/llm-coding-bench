@@ -198,6 +198,25 @@ class CliTests(unittest.TestCase):
                     self.assertNotIn("Label:", report)
                 self.assertRegex(path.name, rf"^{prefix}\d{{8}}_\d{{6}}\.json$")
 
+    def test_smoke_defaults_to_none_unless_explicitly_overridden(self):
+        for flags, expected in (([], "none"), (["-n"], "none"), (["--reasoning", "high"], "high"),
+                                (["-n", "--reasoning", "low"], "low")):
+            with (
+                self.subTest(flags=flags), tempfile.TemporaryDirectory() as temp, working_directory(temp),
+                patch.dict(os.environ, {"BENCH_MODEL": "fixture", "BENCH_REASONING": "max"}, clear=True),
+                patch("llm_coding_bench.workspace._ROOT", Path.cwd() / "tmp"),
+                patch("llm_coding_bench.cli.check_native", return_value={"platform": "test"}),
+                patch("llm_coding_bench.cli.execute_task", side_effect=fake_task) as execute,
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(main(["--smoke", *flags]), 0)
+                for call in execute.call_args_list:
+                    self.assertEqual(call.args[1]["reasoning_effort"], expected)
+                self.assertIn(f"Reasoning: {expected} |", output.getvalue())
+                path = next(Path("results").glob(f"fixture_smoke_{expected}_*.json"))
+                self.assertEqual(json.loads(path.read_text())["request_policy"]["reasoning_effort"], expected)
+                self.assertIn(f"Reasoning: `{expected}`", path.with_suffix(".md").read_text(encoding="utf-8"))
+
     def test_reasoning_precedence_and_omission(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
                 os.environ, {"BENCH_MODEL": "fixture", "BENCH_REASONING": "low"}, clear=True):

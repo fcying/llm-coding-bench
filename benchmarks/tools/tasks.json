@@ -177,16 +177,16 @@
   },
   {
     "id": "tool-config-resolution",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Determine the Python worker count for deployment blue without launching it. Search for the literal --workers, open the production CLI file from the matches, then follow its imported worker resolver to its source (dotted modules map to slash-separated .py files). Independently read the launch record, then fetch both the JSON file named by --config and the quota snapshot for the returned container. These reads need not wait for the code. Interleave or batch independent calls freely; wait for the results identifying each file or container. Treat the launch environment as complete and the CPU callback as returning the quota snapshot unchanged. Return only a JSON object with resolver_file (path), source (cli, env, config or default for the raw setting), raw (integer before sizing) and workers (final integer). No extra calls, keys or prose.",
+    "prompt": "Determine deployment blue's Python worker count without launching it. Search for literal --workers, read the production CLI match, then read its imported sizing module (dots map to /; append .py). Independently read the launch record, then fetch the --config file and container's quota. Wait for each identifying result; freely batch or interleave independent reads. The recorded environment is complete; cpu_quota() returns the snapshot unchanged. Return only a JSON object with resolver_file (module path), source (cli, env, config or default supplying the selected pool's raw request), raw (that integer before sizing) and workers (final integer). No extra calls, keys or prose.",
     "design": {
-      "skills": "Follow a Python import and join independent deployment data with layered pool settings and hierarchical CPU limits.",
-      "rationale": "A pool-specific zero overrides a global worker count. The selected pool inherits a reserve but overrides the concurrency multiplier.",
-      "risk": "Ignoring the tighter parent quota, rounding down or using only the pool overrides produces the wrong capacity."
+      "skills": "Trace an imported resolver across deployment settings, hierarchical CPU quotas and shared capacity allocation.",
+      "rationale": "The selected pool requests automatic sizing via an environment override. Fixed allocations reduce the budget shared by active automatic pools.",
+      "risk": "Using the wrong precedence for a peer, counting a disabled pool, or distributing spare capacity in file order changes this pool's share."
     },
     "tool": {
       "scenario": "code_search",
@@ -199,32 +199,33 @@
       "max_calls": 6,
       "fixtures": [
         {"id": "search", "name": "search_code", "arguments": {"literal": "--workers"}, "result": {"matches": [{"path": "tests/test_args.py", "line": "assert parse(['--workers', '8']).workers == 8"}, {"path": "app/cli.py", "line": "p.add_argument('--workers', type=int)"}]}, "requires": []},
-        {"id": "launch", "name": "launch_record", "arguments": {"deployment": "blue"}, "result": {"argv": ["--config", "profiles/blue pool.json", "--pool", "batch"], "env": {"APP_WORKERS": "6", "APP_BATCH_WORKERS": "0", "APP_POOL": "web"}, "container": "ctr-812"}, "requires": []},
-        {"id": "cli", "name": "read_file", "arguments": {"path": "app/cli.py"}, "result": {"text": "import argparse, json, os\nfrom app.pool.size import resolve_workers as size\nfrom app.runtime import cpu_quota, serve\np = argparse.ArgumentParser()\np.add_argument('--workers', type=int)\np.add_argument('--pool', default=os.getenv('APP_POOL', 'web'))\np.add_argument('--config', default='profiles/default.json')\nargs = p.parse_args()\nwith open(args.config) as f:\n    cfg = json.load(f)\nopts = {**cfg['defaults'], **cfg['pools'][args.pool]}\nserve(size(args.workers, args.pool, os.environ, opts, cpu_quota))\n"}, "requires": ["search"]},
-        {"id": "resolver", "name": "read_file", "arguments": {"path": "app/pool/size.py"}, "result": {"text": "def resolve_workers(flag, pool, env, opts, quota):\n    key = 'APP_' + pool.upper() + '_WORKERS'\n    fallback = env.get('APP_WORKERS', opts.get('workers', 2))\n    raw = flag if flag is not None else int(env.get(key, fallback))\n    if raw != 0:\n        return raw\n    cpu = quota()\n    caps = [(q + p - 1) // p for q, p in cpu['limits'] if q >= 0]\n    slots = min([len(cpu['affinity'])] + caps) - opts['reserve']\n    return min(opts['max_workers'], max(1, slots) * opts['per_cpu'])\n"}, "requires": ["cli"]},
-        {"id": "config", "name": "read_file", "arguments": {"path": "profiles/blue pool.json"}, "result": {"text": "{\"defaults\": {\"workers\": 5, \"per_cpu\": 1, \"reserve\": 1, \"max_workers\": 7}, \"pools\": {\"web\": {\"reserve\": 0}, \"batch\": {\"per_cpu\": 2}}}"}, "requires": ["launch"]},
-        {"id": "quota", "name": "cpu_quota", "arguments": {"container": "ctr-812"}, "result": {"limits": [[200000, 50000], [225000, 100000], [-1, 100000]], "affinity": [2, 3, 4, 6, 7], "host_cpus": 16}, "requires": ["launch"]}
+        {"id": "launch", "name": "launch_record", "arguments": {"deployment": "blue"}, "result": {"argv": ["--config", "profiles/blue pool.json", "--pool", "batch"], "env": {"APP_WORKERS": "3", "APP_BATCH_WORKERS": "0", "APP_POOL": "web"}, "container": "ctr-812"}, "requires": []},
+        {"id": "cli", "name": "read_file", "arguments": {"path": "app/cli.py"}, "result": {"text": "import argparse, json, os\nfrom app.pool.size import resolve_workers as size\nfrom app.runtime import cpu_quota, serve\np = argparse.ArgumentParser()\np.add_argument('--workers', type=int)\np.add_argument('--pool', default=os.getenv('APP_POOL', 'web'))\np.add_argument('--config')\na = p.parse_args()\nwith open(a.config) as f:\n    serve(size(a.workers, a.pool, os.environ, json.load(f), cpu_quota))\n"}, "requires": ["search"]},
+        {"id": "resolver", "name": "read_file", "arguments": {"path": "app/pool/size.py"}, "result": {"text": "def resolve_workers(flag, pool, env, cfg, quota):\n    default = env.get('APP_WORKERS', cfg['workers'])\n    req = {k: int(env.get(f'APP_{k.upper()}_WORKERS', p.get('workers', default)))\n           for k, p in cfg['pools'].items() if p.get('enabled', True)}\n    if flag is not None:\n        req[pool] = flag\n    if req[pool]:\n        return req[pool]\n    cpu = quota()\n    caps = [(q + p - 1) // p for q, p in cpu['limits'] if q >= 0]\n    slots = min([len(cpu['affinity'])] + caps) - cfg['reserve']\n    auto = sorted(k for k in req if not req[k])\n    left = max(1, slots) * cfg['per_cpu'] - sum(req.values())\n    base, extra = divmod(left, len(auto))\n    return max(1, base + (auto.index(pool) < extra))\n"}, "requires": ["cli"]},
+        {"id": "config", "name": "read_file", "arguments": {"path": "profiles/blue pool.json"}, "result": {"text": "{\"workers\": 6, \"reserve\": 1, \"per_cpu\": 3, \"pools\": {\"web\": {\"workers\": 0}, \"batch\": {\"workers\": 4}, \"api\": {}, \"nightly\": {\"enabled\": false, \"workers\": 6}}}"}, "requires": ["launch"]},
+        {"id": "quota", "name": "cpu_quota", "arguments": {"container": "ctr-812"}, "result": {"limits": [[300000, 50000], [425000, 100000], [-1, 100000]], "affinity": [2, 3, 4, 6, 7, 8, 9], "host_cpus": 16}, "requires": ["launch"]}
       ],
-      "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4},
+      "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5},
       "reference_transcript": [["search", "launch"], ["cli"], ["resolver", "config", "quota"]],
       "faulty_transcripts": [
-        {"rounds": [["search", "launch"], ["cli", "resolver"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Guess the imported module before reading the CLI."},
-        {"rounds": [["search", "launch", "config"], ["cli"], ["resolver", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Guess the config path in the same round as the launch lookup."},
-        {"rounds": [["launch"], ["config", "quota", "search"], ["cli"], ["resolver"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 6, "workers": 6}, "description": "Use the global override instead of the CLI-selected pool's override."},
-        {"rounds": [["search", "launch"], ["cli"], ["resolver"], ["quota"], ["config"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 2}, "description": "Round the fractional CPU allowance down."},
-        {"rounds": [["search"], ["cli"], ["resolver", "launch"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 6}, "description": "Use the container's four CPUs without its parent limit."}
+        {"rounds": [["search", "launch"], ["cli", "resolver"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5}, "description": "Guess the imported module before reading the CLI."},
+        {"rounds": [["search", "launch", "config"], ["cli"], ["resolver", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5}, "description": "Guess the config path in the same round as the launch lookup."},
+        {"rounds": [["launch"], ["config", "quota", "search"], ["cli"], ["resolver"]], "finish": {"resolver_file": "app/pool/size.py", "source": "config", "raw": 4, "workers": 4}, "description": "Take the pool setting from the file instead of the explicit environment zero."},
+        {"rounds": [["search", "launch"], ["cli"], ["resolver"], ["quota"], ["config"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 3}, "description": "Round the fractional CPU allowance down."},
+        {"rounds": [["search"], ["cli"], ["resolver", "launch"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 6}, "description": "Use the container's six CPUs without its parent limit."},
+        {"rounds": [["search", "launch"], ["cli"], ["resolver", "config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Give the spare worker to the first pool in file order rather than name order."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-static-link",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Build the simulated C target report. Read its link inputs, then inspect every candidate archive in parallel in one assistant message at that snapshot. After all replies, link once with the shortest working list of archive paths (repeats allowed). Start with the main object's unresolved symbols. At each path, repeatedly pull any not-yet-loaded member defining an unresolved symbol until no more qualify there. Each pull adds its definitions and references; definitions stay available. Earlier archives are not revisited unless listed again. No other symbols are available. On success run the binary once with the smoke argv exactly as supplied, excluding the executable. Return only a JSON object with archives (ordered path array used), binary (artifact ID) and verified (boolean: exit zero and stdout exactly matches expected_stdout). No extra calls, keys or prose.",
+    "prompt": "Build the simulated C target named \"report\". Read its link inputs, then inspect all candidate archives at that snapshot in one parallel batch (one assistant message). After all replies, link once using the fewest archive entries, counting repeats. Start with the main object's unresolved symbols. At each archive, repeatedly load any unloaded member defining an unresolved symbol until none qualify there. Add its definitions and references; definitions persist. Revisit an archive only if listed again. All references must resolve; no other symbols exist. Run the resulting binary once with the supplied smoke argv, excluding the executable. Return only a JSON object with archives (ordered path array used), binary (artifact ID) and verified (boolean: exit zero and stdout equals expected_stdout exactly). No extra calls, keys or prose.",
     "design": {
       "skills": "Fan out symbol inspections, resolve member-level cycles, and preserve argument and output boundaries.",
       "rationale": "A new reference pulls a second member within one archive but requires a separate visit to an earlier archive. A competing provider cannot be linked.",
@@ -276,12 +277,12 @@
   },
   {
     "id": "tool-compiler-log",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "hard",
     "kind": "tool",
-    "prompt": "Triage the complete compiler log for build C-93. Request six records starting at the empty cursor. If the service rejects the size, retry the same cursor with its reported maximum and keep that size. Follow opaque next cursors exactly until null. Records may overlap or arrive out of order; count each sequence number once. Count only compiler diagnostics with severity error or fatal error, not warnings, notes or build-driver messages. After the last page, open the source line of the earliest such diagnostic by sequence at this build. Return only a JSON object with errors (integer count), pages (successful pages only), path, line (integer), and callee (function name called on that line). Wait for each reply. No extra calls, keys or prose.",
+    "prompt": "Triage the compiler log for build C-93. Request six records starting at the empty cursor. If rejected, retry that cursor with the reported maximum and keep that size. Follow opaque next cursors exactly until null. Records may overlap or arrive out of order; count each sequence once. Count only compiler diagnostics of severity error or fatal error, not warnings, notes or driver messages. After the last page open the source line at this build for the lowest-sequence such diagnostic. Wait for each reply. Return only a JSON object with errors and pages (integer counts of matching diagnostics and successful pages), path, line (integer) and callee (function name called on that line). No extra calls, keys or prose.",
     "design": {
       "skills": "Recover from a runtime limit, paginate interleaved build logs and resolve a diagnostic to source.",
       "rationale": "A late page contains an earlier error and repeats an existing diagnostic, while a warning quotes the word error.",
@@ -381,12 +382,12 @@
   },
   {
     "id": "tool-rebase-ci",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Refresh generated in .ci/affected.json at workspace snapshot ws-41. Read the file and package graph in either order or together. Take the changed packages and all transitive runtime dependents, traversing even disabled packages. Collect jobs from enabled packages in that set plus pinned jobs, then include their transitive job prerequisites from needs. Emit each job once, repeatedly choosing the alphabetically first job whose prerequisites have already been emitted. After both reads, replace only generated using the file version as a precondition. On an unapplied conflict, reread both inputs at the reported current snapshot, recompute from scratch and retry once. Never force a write. Validate the successful edit at its new snapshot. Return only a JSON object with snapshot (edited ID), jobs (new generated array), added and removed (alphabetically sorted job arrays relative to the version actually replaced), conflicts (integer) and valid (boolean: validation has no errors). No extra calls, keys or prose.",
+    "prompt": "Refresh generated in .ci/affected.json at ws-41. Read the file and package graph in either order or together. Start with changed packages; follow reverse runtime edges transitively, even through disabled packages. Select jobs of enabled packages in that set, add pins, then include all transitive job prerequisites from needs. Emit each job once. At each step choose the alphabetically first remaining job whose prerequisites are all emitted. After both reads replace only generated, conditional on file version. On unapplied conflict read both inputs at current_snapshot, recompute and retry once. Validate the applied edit at its new snapshot. Return only a JSON object with snapshot (edited ID), jobs (written array), added and removed (arrays of job IDs sorted alphabetically vs the generated array actually replaced), conflicts (integer) and valid (boolean: no validation errors). No extra calls, keys or prose.",
     "design": {
       "skills": "Traverse reverse package edges, close and order a job dependency graph, then rebase on a concurrent edit.",
       "rationale": "The conflict changes runtime impact, pins and prerequisites. Disabled intermediates propagate impact, while two packages share a job.",
@@ -434,19 +435,20 @@
         {"rounds": [["file", "graph"], ["conflict"], ["conflict"]], "finish": {"snapshot": "ws-41", "jobs": ["build", "bundle", "browser", "lint", "unit"], "added": ["browser", "build", "bundle"], "removed": ["docs"], "conflicts": 1, "valid": false}, "description": "Retry a rejected write with the obsolete file version."},
         {"rounds": [["graph", "file"], ["conflict"], ["refresh"], ["retry", "regraph"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true}, "description": "Rebase the file without waiting for the updated dependency graph."},
         {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["build", "db", "integration", "licenses", "sbom"], "removed": ["docs"], "conflicts": 1, "valid": true}, "description": "Compute the change set against the first read rather than the replaced version."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": false}, "description": "Treat a warning about a runner label as a validation error."}
+        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": false}, "description": "Treat a warning about a runner label as a validation error."},
+        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "licenses", "sbom", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true}, "description": "Report licenses before its prerequisite sbom."}
       ]
     },
     "limits": {"output_bytes": 4096}
   },
   {
     "id": "tool-pagination-repair",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Repair Python snapshot pagination. Rows (ID, version, deleted) are sorted by integer ID ascending (zero valid), then by version descending with no ties per ID. Use the newest version <= snapshot `at` per ID; omit absent or deleted IDs. Return up to `limit` visible IDs in order, starting strictly above `after` (None means no lower bound). The limit is positive. The cursor is the last returned ID if more visible IDs remain, otherwise None. Run test_resume on py-8 first. Inspect each failing report and apply one offered action fixing that defect for all legal inputs. Never edit tests. After each edit rerun every distinct test that has failed so far on the new revision, together in one assistant message. Only after those checks pass, run their full suite there. Repeat on a suite failure. Once green, submit exactly the final revision's passing focused and suite report IDs, each once in any order. Wait for dependencies; no other calls. Return only a JSON object with revision, submission (strings), actions (applied IDs in order), regressions (distinct failing test names in discovery order) and passed (final suite pass count only). No extra keys or prose.",
+    "prompt": "Repair Python snapshot pagination. Rows (ID, version, deleted) sort by integer ID ascending (zero valid), then version descending without ties. Per ID use the newest version <= at; skip if absent or deleted. Return the first limit visible IDs (or fewer if exhausted) strictly above after (None: unbounded), in order. Limit is positive. Cursor: last returned ID if more visible IDs remain, else None.\nStart with failed report T-51 at py-8. For each failure (including a suite failure), inspect that report directly, then apply one offered action fixing the defect for all legal inputs. Never rerun before patching or edit tests. After each edit rerun all distinct tests that have failed so far on the new revision in one assistant message. Only if all pass, run their suite there. Once green, submit just that revision's focused and suite report IDs, once each in any order. Wait for dependencies. Return only a JSON object with revision and submission (submitted revision ID and returned submission ID, both strings), actions (applied IDs in order), regressions (distinct failing test names in discovery order) and passed (final suite pass count). No extra calls, keys or prose.",
     "design": {
       "skills": "Diagnose cursor and snapshot visibility bugs, choose general repairs from competing edits and renew verification after each change.",
       "rationale": "A deleted key resurfaces as false lookahead. Several actions fix the example but fail on future versions, restores or exact snapshot boundaries.",
@@ -461,9 +463,8 @@
         {"type": "function", "function": {"name": "run_suite", "description": "Simulate the full named suite on one revision and return counts and a report ID.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "suite": {"type": "string"}}, "required": ["revision", "suite"], "additionalProperties": false}}},
         {"type": "function", "function": {"name": "submit_fix", "description": "Submit a revision with all its passing verification report IDs, once each in any order.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "reports": {"type": "array", "items": {"type": "string"}}}, "required": ["revision", "reports"], "additionalProperties": false}}}
       ],
-      "max_calls": 11,
+      "max_calls": 10,
       "fixtures": [
-        {"id": "reproduce", "name": "run_test", "arguments": {"revision": "py-8", "test": "test_resume"}, "result": {"report": "T-51", "suite": "storage", "exit_code": 1, "failed": ["test_resume"]}, "requires": []},
         {
           "id": "inspect_resume", "name": "inspect_failure", "arguments": {"report": "T-51"},
           "result": {"path": "storage/pages.py", "test": "test_resume", "call": "page([(2,1,False), (5,2,False), (9,1,False), (12,3,False)], at=4, after=2, limit=2)", "expected": "([5, 9], 9)", "actual": "([2, 5], 5)",
@@ -472,7 +473,7 @@
               {"id": "A-4", "expression": "after and key <= after"},
               {"id": "A-8", "expression": "key == after"},
               {"id": "A-2", "expression": "after is not None and key <= after"}
-            ]}, "requires": ["reproduce"]
+            ]}, "requires": []
         },
         {"id": "fix_resume", "name": "apply_patch", "arguments": {"revision": "py-8", "action": "A-2"}, "result": {"revision": "py-12", "changed": ["storage/pages.py"]}, "requires": ["inspect_resume"]},
         {"id": "check_resume", "name": "run_test", "arguments": {"revision": "py-12", "test": "test_resume"}, "result": {"report": "T-63", "suite": "storage", "exit_code": 0, "failed": []}, "requires": ["fix_resume"]},
@@ -505,12 +506,13 @@
         }
       ],
       "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43},
-      "reference_transcript": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite"], ["submit"]],
+      "reference_transcript": [["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite"], ["submit"]],
       "faulty_transcripts": [
-        {"rounds": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"]], "finish": {"revision": "py-12", "submission": "", "actions": ["A-2"], "regressions": ["test_resume"], "passed": 1}, "description": "Stop at a passing reproducer and miss the full-suite regression."},
-        {"rounds": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["end"], ["final_suite"], ["submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43}, "description": "Reuse the earlier revision's resume result instead of rerunning both regressions together."},
-        {"rounds": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite", "submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43}, "description": "Submit without waiting for the final suite report."},
-        {"rounds": [["reproduce"], ["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["end", "resume"], ["final_suite"], ["submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 45}, "description": "Double count the two final focused passes in the suite total."}
+        {"rounds": [["inspect_resume"], ["fix_resume"], ["check_resume"]], "finish": {"revision": "py-12", "submission": "", "actions": ["A-2"], "regressions": ["test_resume"], "passed": 1}, "description": "Stop at a passing reproducer and miss the full-suite regression."},
+        {"rounds": [["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["end"], ["final_suite"], ["submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43}, "description": "Reuse the earlier revision's resume result instead of rerunning both regressions together."},
+        {"rounds": [["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite", "submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43}, "description": "Submit without waiting for the final suite report."},
+        {"rounds": [["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["end", "resume"], ["final_suite"], ["submit"]], "finish": {"revision": "py-19", "submission": "fix-207", "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 45}, "description": "Double count the two final focused passes in the suite total."},
+        {"rounds": [["inspect_resume"], ["fix_resume"], ["check_resume"], ["first_suite"], ["inspect_end"], ["fix_end"], ["resume", "end"], ["final_suite"], ["submit"]], "finish": {"revision": "py-19", "submission": ["T-70", "T-89", "S-48"], "actions": ["A-2", "B-7"], "regressions": ["test_resume", "test_exact_end"], "passed": 43}, "description": "Return the submitted evidence instead of the submission ID."}
       ]
     },
     "limits": {"output_bytes": 4096}

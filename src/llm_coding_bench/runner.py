@@ -166,6 +166,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                     "task_completed": False}
     failed_attempts = 0
     request_failed = False
+    last_failure = {}
     failed_duration = 0.0
     sandbox_duration = 0.0
     try:
@@ -202,6 +203,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                                     remaining, MAX_RETRIES - previous_attempts)
                 except APIError as exc:
                     record.update(attempts=exc.attempts, reason=exc.reason)
+                    if exc.failed_attempts:
+                        record["failed_attempts"] = exc.failed_attempts
                     previous_attempts += exc.attempts
                     if (exc.reason == "unsupported_stream_options"
                             and "stream_options" in payload):
@@ -212,9 +215,13 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                             fallback = True
                             fallback_elapsed = time.monotonic() - request_started
                             continue
+                    if exc.failed_attempts:
+                        last_failure = exc.failed_attempts[-1]
                     failed_duration += time.monotonic() - request_started
                     raise APIError("API request failed", previous_attempts, exc.reason) from None
                 record.update(attempts=reply["attempts"], reason=None)
+                if reply.get("failed_attempts"):
+                    record["failed_attempts"] = reply["failed_attempts"]
                 reply = dict(reply)
                 reply["attempts"] += previous_attempts
                 reply["duration_seconds"] += fallback_elapsed
@@ -241,6 +248,7 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                                         "duration_seconds": reply["duration_seconds"],
                                         "first_token_seconds": reply.get("first_token_seconds"),
                                         "first_content_seconds": reply.get("first_content_seconds"),
+                                        "max_stream_idle_seconds": reply.get("max_stream_idle_seconds"),
                                         "reasoning_seconds": reply.get("reasoning_seconds"),
                                         "attempts": reply["attempts"], "usage": usage,
                                         "server_tokens_per_second": server_rate})
@@ -404,9 +412,15 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
             metrics["request_count"] += 1
         metrics["first_token_seconds"] = [item["first_token_seconds"] for item in responses]
         metrics["first_content_seconds"] = [item["first_content_seconds"] for item in responses]
+        metrics["max_stream_idle_seconds"] = [item["max_stream_idle_seconds"] for item in responses]
         if request_failed:
-            metrics["first_token_seconds"].append(None)
-            metrics["first_content_seconds"].append(None)
+            # Interrupted streams are diagnostic only, not samples of a completed response.
+            metrics["max_stream_idle_seconds"].append(None)
+            for field in ("first_token_seconds", "first_content_seconds"):
+                observed = last_failure.get(field)
+                if observed is not None:
+                    observed += fallback_elapsed
+                metrics[field].append(observed)
         for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
             values = [item["usage"][key] for item in responses]
             metrics[key] = None

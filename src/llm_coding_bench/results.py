@@ -128,6 +128,13 @@ def performance_totals(tasks):
             totals["mean_" + field] = statistics.fmean(values)
         else:
             totals["mean_" + field] = None
+    idle = sorted(value for item in metrics for value in item.get("max_stream_idle_seconds", []) if value is not None)
+    totals["stream_idle_seconds_observed"] = len(idle)
+    if idle:
+        totals["mean_stream_idle_seconds"] = statistics.fmean(idle)
+        # Nearest rank: ceil(0.95 * n) = n - floor(n / 20).
+        totals["p95_stream_idle_seconds"] = idle[-1 - len(idle) // 20]
+        totals["max_stream_idle_seconds"] = idle[-1]
     for field in ("client_tokens_per_second", "server_tokens_per_second"):
         values = [item[field] for item in metrics if item.get(field) is not None]
         totals[field + "_observed"] = len(values)
@@ -231,6 +238,16 @@ def _failures(lines, tasks):
             reason = status
         name = _cell(task["id"])
         if status in UNRESOLVED:
+            if status == "API Error" and task.get("requests"):
+                failures = task["requests"][-1].get("failed_attempts", [])
+                if failures:
+                    last = failures[-1]
+                    if last["http_status"] is not None:
+                        reason += f" (HTTP {last['http_status']})"
+                    reason += f"; {last['bytes_received']:,} bytes received"
+                    for label, field in (("first token", "first_token_seconds"), ("last data", "last_data_seconds")):
+                        if last[field] is not None:
+                            reason += f"; {label} at {last[field]:.2f}s"
             unresolved.append(f"| {name} | {_cell(status)} | {_cell(reason)} |")
         else:
             failed.append(f"| {name} | {_cell(reason)} | {_cases(task)} |")
@@ -297,6 +314,11 @@ def _performance(lines, totals, task_count):
         if value is not None:
             count = totals[key + "_observed"]
             lines.append(f"| {label} | {value:,.2f} {unit} ({sample}: {count}/{total}) |")
+    count = totals.get("stream_idle_seconds_observed", 0)
+    if count:
+        for label, key in (("Avg.", "mean"), ("P95", "p95"), ("Max", "max")):
+            value = totals[f"{key}_stream_idle_seconds"]
+            lines.append(f"| {label} stream idle | {value:,.3f} s (requests: {count}/{requests}) |")
     if requests:
         lines.append(f"| API requests | {requests:,} |")
         if totals["request_attempts"] > requests:

@@ -2,75 +2,63 @@ import json
 import sys
 
 
-def snapshot(label, balances, receipts):
-    return {"label": label, "before": balances.copy(), "ids": receipts.copy(),
-            "touched": {}, "failed": False}
-
-
 def replay(commands):
-    balances = {}
-    receipts = {}
-    frames = []
-    log = []
-    events = []
+    balances, ids = {}, {}
+    stack, log, events = [], [], []
+    failed = False
     for op, *args in commands:
+        status = "ok"
         if op == "balance":
-            log.append(balances.get(args[0], 0))
-        elif op == "begin":
-            if frames and frames[-1]["failed"]:
-                log.append("blocked")
-                continue
-            frames.append(snapshot(args[0], balances, receipts))
-            log.append("ok")
+            status = balances.get(args[0], 0)
         elif op == "rewind":
-            for index in reversed(range(len(frames))):
-                frame = frames[index]
-                if frame["label"] == args[0]:
-                    del frames[index + 1:]
-                    balances = frame["before"].copy()
-                    receipts = frame["ids"].copy()
-                    frame["touched"].clear()
-                    frame["failed"] = False
-                    log.append("rolled")
+            for i in reversed(range(len(stack))):
+                label, old, saved = stack[i]
+                if label == args[0]:
+                    del stack[i + 1:]
+                    balances, ids = old.copy(), saved.copy()
+                    status, failed = "rolled", False
                     break
             else:
-                log.append("missing")
-        elif not frames:
-            log.append("outside")
-        elif op == "post":
-            frame = frames[-1]
-            receipt, account, delta = args
-            if frame["failed"]:
-                log.append("blocked")
-            elif receipt in receipts:
-                if receipts[receipt] == (account, delta):
-                    log.append("repeat")
+                status = "missing"
+        elif failed and op in ("begin", "post", "void"):
+            status = "blocked"
+        elif op == "begin":
+            stack.append((args[0], balances.copy(), ids.copy()))
+        elif not stack:
+            status = "outside"
+        elif op in ("abort", "commit"):
+            _, old, saved = stack.pop()
+            if op == "abort" or failed:
+                balances, ids = old, saved
+                status, failed = "rolled", False
+            elif not stack:
+                touched = dict.fromkeys(a for r, (a, _) in ids.items() if r not in saved)
+                for a in touched:
+                    if balances[a] != old.get(a, 0):
+                        events.append([a, old.get(a, 0), balances[a]])
+        elif op == "void":
+            r = args[0]
+            if r not in ids or r in stack[0][2]:
+                status = "missing"
+            else:
+                a, delta = ids[r]
+                if balances[a] < delta:
+                    status, failed = "overdrawn", True
                 else:
-                    frame["failed"] = True
-                    log.append("conflict")
-            elif balances.get(account, 0) + delta < 0:
-                frame["failed"] = True
-                log.append("overdrawn")
-            else:
-                balances[account] = balances.get(account, 0) + delta
-                receipts[receipt] = (account, delta)
-                frame["touched"][account] = None
-                log.append("ok")
+                    balances[a] -= delta
+                    del ids[r]
         else:
-            frame = frames.pop()
-            if op == "abort" or frame["failed"]:
-                balances = frame["before"]
-                receipts = frame["ids"]
-                log.append("rolled")
-            elif frames:
-                frames[-1]["touched"].update(frame["touched"])
-                log.append("ok")
+            r, a, delta = args
+            value = balances.get(a, 0) + delta
+            if r in ids:
+                status = "repeat" if ids[r] == (a, delta) else "conflict"
+                failed = status == "conflict"
+            elif value < 0:
+                status, failed = "overdrawn", True
             else:
-                for account in frame["touched"]:
-                    old = frame["before"].get(account, 0)
-                    if balances[account] != old:
-                        events.append([account, old, balances[account]])
-                log.append("ok")
+                ids[r] = a, delta
+                balances[a] = value
+        log.append(status)
     return [log, events]
 
 

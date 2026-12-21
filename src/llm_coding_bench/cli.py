@@ -287,7 +287,8 @@ def _check_model(base_url, key, timeout, model):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="llm-coding-bench", allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--smoke", action="store_true")
+    modes.add_argument("--smoke", action="store_true",
+                       help="Run four smoke tasks with --reasoning none unless explicitly overridden")
     modes.add_argument("--language")
     modes.add_argument("--task")
     modes.add_argument("--list-models", action="store_true", help="List available model IDs and exit")
@@ -295,7 +296,7 @@ def main(argv=None):
                        help="Render Markdown from saved JSON files or globs; omit paths for a synthetic preview")
     parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL; optional for a single listed model")
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
-                        help="Override BENCH_REASONING (omit both to use the server default)")
+                        help="Override BENCH_REASONING or the smoke test default")
     parser.add_argument("--label", help="Override BENCH_LABEL for this run (empty string disables it)")
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--rebuild", action="store_true",
@@ -344,7 +345,12 @@ def main(argv=None):
         if args.model is not None and not model:
             raise ValueError("--model must not be empty")
         model.encode("utf-8")
-        reasoning = args.reasoning or config["BENCH_REASONING"].strip()
+        reasoning = args.reasoning
+        if reasoning is None:
+            if args.smoke:
+                reasoning = "none"
+            else:
+                reasoning = config["BENCH_REASONING"].strip()
         if reasoning and reasoning not in _REASONING_EFFORTS:
             raise ValueError("BENCH_REASONING must be empty or one of: " + ", ".join(_REASONING_EFFORTS))
         dataset = Path(__file__).resolve().parents[2] / "benchmarks"

@@ -55,6 +55,18 @@
     {
       "input": "meter A55A01A4A5\nmeter NO 1\nmeter 5A014445\n",
       "expected": "meter:1:A4\nmeter:2:44\n"
+    },
+    {
+      "input": "probe a55a041020304044\nprobe a55a8454a8a973e2a55a84a55a00001da55a8411eeeebb48\nprobe -\nprobe a55a84454647c8c4a55a01fffe\nprobe YES 1\nprobe YES 2\nprobe NO 3\nprobe NO 4\nprobe YES 5\nprobe YES 6\n",
+      "expected": "probe:1:10203040\nprobe:2:44889933\nprobe:3:E1D29933\nprobe:4:\nprobe:5:55667788\nprobe:6:FF\n"
+    },
+    {
+      "input": "meter a55a011213\nmeter YES 1\nprobe a55a8156c5a55a017879\nmeter a55a8157c5a55a8156c5\nprobe YES 1\nmeter YES 3\nmeter 00a55a8080a55a0000a55a8100c5a55a011110\nmeter YES 4\nmeter NO 5\n",
+      "expected": "meter:1:12\nprobe:2:78\nmeter:3:44\nmeter:4:\nmeter:5:11\n"
+    },
+    {
+      "input": "probe a55a010100\nprobe YES 1\nprobe a55a88a55a0000\nprobe NO 2\nprobe a55a8189\nconsole 80\nprobe 09\nprobe YES 3\n",
+      "expected": "probe:1:01\nprobe:2:\nconsole:0:80\nprobe:3:88\n"
     }
   ]
 }

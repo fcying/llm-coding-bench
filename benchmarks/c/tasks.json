@@ -54,16 +54,16 @@
   },
   {
     "id": "c-hub-dispatch",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "C",
     "category": "context_understanding",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Implement POLL in a host-side interrupt simulator. Combine these excerpts and the new dispatcher into one C11 program. Keep existing commands and all 16 register bits working.\n\n// hub.h\ntypedef struct { unsigned pins, pending, mask; } Hub;\nvoid drive(Hub *h, unsigned v);\nvoid ack(Hub *h, unsigned ones);\nunsigned visible(const Hub *h);\nvoid report(const Hub *h);\n\n// board.h\n#define LEVEL 0x8100u\n#define BOOT_MASK 0x0020u\nstatic const struct { unsigned bit; char name; } routes[] = {\n    {0x0004u, 'T'}, {0x8000u, 'P'}, {0x0020u, 'A'},\n    {0x0100u, 'F'}, {0x0001u, 'M'}\n};\n\n// chip.c\nvoid drive(Hub *h, unsigned v) {\n    h->pending |= v & (~h->pins | LEVEL);\n    h->pins = v;\n}\nvoid ack(Hub *h, unsigned ones) {\n    h->pending = (h->pending & ~ones) | (h->pins & LEVEL);\n}\nunsigned visible(const Hub *h) { return h->pending & ~h->mask; }\n\n// callback.c\ntypedef struct { unsigned pins, mask; char result; } Step;\nstatic Step script[128];\nstatic unsigned head, tail;\n\nstatic int invoke(Hub *h) {\n    if (head == tail) return 1;\n    Step s = script[head++];\n    drive(h, s.pins);\n    h->mask = s.mask;\n    return s.result == 'Y';\n}\n\n// console.c\nstatic Hub hub = {0, 0, BOOT_MASK};\nvoid report(const Hub *h) { printf(\"%04X %04X\\n\", h->pending, visible(h)); }\n// SAMPLE H -> drive(&hub, H)\n// BLOCK H  -> hub.mask = H\n// CLEAR H  -> ack(&hub, H)\n// READ     -> report(&hub)\n\n// HOOK H M R -> script[tail++] = (Step){H, M, R}\n\nDispatcher contract:\nPOLL N allows N successful deliveries. Starting at a persistent cursor (initially routes[0]), walk the board table cyclically once, stopping early if budget runs out. Attempt each route visible both at poll entry and when reached; skip all others. Acknowledge its bit via the chip just before calling invoke once. On failure, put that bit back in pending without undoing callback effects. Continue the walk even on failure. The NEXT poll starts immediately after this poll's last success, or at the unchanged cursor if none succeeded.\n\nPrint attempted route names in order with ! immediately after each failed name, no separators (or - if no attempts), a space, then report on the same line. Only POLL and READ print.\n\nInput: 0..128 well-formed LF-terminated command lines with single spaces. H and M are exactly four hexadecimal digits (either case), R is the character Y or N, budget N is a digit 0..5. Use only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "prompt": "Add POLL to this interrupt simulator. Combine these modules in one C11 program; preserve all 16 bits.\n\n// board.h\ntypedef struct { unsigned pins, pending, mask; } Hub;\n#define LEVEL 0x8100u\n#define BOOT_MASK 0x0020u\nstatic const struct { unsigned bits; char name; } routes[] = {\n    {0x0006u, 'T'}, {0x8000u, 'P'}, {0x0022u, 'A'},\n    {0x0100u, 'F'}, {0x0001u, 'M'}\n};\n\n// chip.c\nstatic void drive(Hub *h, unsigned v) {\n    h->pending |= v & (~h->pins | LEVEL);\n    h->pins = v;\n}\nstatic void ack(Hub *h, unsigned ones) {\n    h->pending = (h->pending & ~ones) | (h->pins & LEVEL);\n}\nstatic unsigned visible(const Hub *h) { return h->pending & ~h->mask; }\n\nstatic void report(const Hub *h) {\n    printf(\"%04X %04X\\n\", h->pending, visible(h));\n}\n\n// callback.c\ntypedef struct { unsigned clear, pins, mask; char result; } Step;\nstatic Step script[128];\nstatic unsigned head, tail;\n\nstatic int invoke(Hub *h, unsigned *cancel) {\n    if (head == tail) return 1;\n    Step s = script[head++];\n    *cancel = s.clear;\n    ack(h, s.clear);\n    drive(h, s.pins);\n    h->mask = s.mask;\n    return s.result == 'Y';\n}\n\n// console.c (hub starts at {0,0,BOOT_MASK})\n// SAMPLE H -> drive(&hub,H)\n// CLEAR H -> ack(&hub,H)\n// BLOCK H -> hub.mask=H\n// READ -> report(&hub)\n// HOOK C H M R -> script[tail++]=(Step){C,H,M,R}\n\nPOLL N: walk routes cyclically once from a persistent cursor (initially index 0), stopping at N successes (none attempted for N=0). At each route, group all its eligible bits into one attempt; skip empty groups. Bits must be visible both at entry and now. Each bit gets at most one attempt per poll, even on rejection or reassertion.\n\nAcknowledge the group via the chip immediately before calling invoke once with a zeroed cancel output. A callback's cancel bits invalidate those entry requests for the rest of this poll, even if pending again. On rejection (return 0), restore the group's noncanceled bits to pending without undoing callback effects; keep walking. Next poll starts just after the last successful route, or at the unchanged cursor if none succeeded.\n\nPrint attempted names in order, appending ! to each rejected name, no separators (or - if none), a space, then report on the same line. Only READ and POLL print.\n\nInput: 0..128 well-formed LF-terminated commands, single spaces. C,H,M are four hex digits (either case), R is Y or N, budget N a digit 0..5. Use only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.",
     "design": {
-      "skills": "Composing chip semantics, callback effects and a rotating success budget.",
-      "rationale": "The walk has a frozen origin and eligibility set but a live mask. Claiming before callbacks allows reassertion; restoring a rejected bit must not undo a new sample or mask.",
-      "risk": "Interleave accepted and rejected callbacks, including all-rejected polls, leftovers and zero budget. Distinguish an edge raised during delivery from one that stayed high."
+      "skills": "Interrupt coalescing, overlapping routes, chip relatching and callback cancellation.",
+      "rationale": "A single bit may outlive a claim, be canceled or relatch during callbacks. A visible pending bit is not necessarily eligible for the rest of this walk.",
+      "risk": "Mix partial cancellation on rejection with an overlapping route, level reassertion, mask changes, no-success polls and rotated groups."
     },
     "source_file": "main.c",
     "compile": [
@@ -82,32 +82,32 @@
     "mutations": [
       {
         "description": "Use only live eligibility, admitting newly raised or unmasked bits.",
-        "find": "snapshot & visible(h) & bit",
-        "replace": "visible(h) & bit",
+        "find": "snapshot & visible(h)",
+        "replace": "visible(h)",
         "case": 6
       },
       {
         "description": "Ignore a block applied by an earlier callback.",
-        "find": "snapshot & visible(h) & bit",
-        "replace": "snapshot & bit",
+        "find": "snapshot & visible(h)",
+        "replace": "snapshot",
         "case": 6
       },
       {
         "description": "Charge rejected attempts to the success budget.",
-        "find": "h->pending |= bit;",
-        "replace": "h->pending |= bit;\n            --budget;",
+        "find": "h->pending |= bits & ~cancel;",
+        "replace": "h->pending |= bits & ~cancel;\n            --budget;",
         "case": 7
       },
       {
         "description": "Lose the pending bit on a rejected callback.",
-        "find": "h->pending |= bit;",
+        "find": "h->pending |= bits & ~cancel;",
         "replace": "h->pending |= 0;",
         "case": 7
       },
       {
         "description": "Clear a new rising edge by acknowledging again after a successful callback.",
         "find": "if (delivered) {",
-        "replace": "if (delivered) {\n            ack(h, bit);",
+        "replace": "if (delivered) {\n            ack(h, bits);",
         "case": 6
       },
       {
@@ -124,9 +124,39 @@
       },
       {
         "description": "Rotate after the last attempt instead of the last successful delivery.",
-        "find": "h->pending |= bit;",
-        "replace": "cursor = (i + 1) % count;\n            h->pending |= bit;",
+        "find": "h->pending |= bits & ~cancel;",
+        "replace": "cursor = (i + 1) % count;\n            h->pending |= bits & ~cancel;",
         "case": 9
+      },
+      {
+        "description": "Offer an already attempted edge to the second overlapping route after rejection.",
+        "find": "snapshot &= ~(bits | cancel);",
+        "replace": "snapshot &= ~cancel;",
+        "case": 12
+      },
+      {
+        "description": "Treat a canceled and relatched level as the original pending request.",
+        "find": "snapshot &= ~(bits | cancel);",
+        "replace": "snapshot &= ~bits;",
+        "case": 13
+      },
+      {
+        "description": "Restore even explicitly canceled members of a rejected group.",
+        "find": "h->pending |= bits & ~cancel;",
+        "replace": "h->pending |= bits;",
+        "case": 12
+      },
+      {
+        "description": "Clear all sources on an overlapping route rather than only its eligible group.",
+        "find": "ack(h, bits);",
+        "replace": "ack(h, routes[i].bits);",
+        "case": 12
+      },
+      {
+        "description": "Deliver just the lowest eligible bit of a group.",
+        "find": "if (!bits) continue;",
+        "replace": "if (!bits) continue;\n        bits &= 0u - bits;",
+        "case": 15
       }
     ],
     "limits": {
@@ -137,12 +167,12 @@
   },
   {
     "id": "c-escaped-link",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "language": "C",
     "category": "code_generation",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Write a complete C11 serial capture decoder. Input is 0..64 LF-terminated chunks, each containing 0..64 bytes as consecutive two-digit hex pairs (either case, no spaces, well formed). Concatenate all chunks into one raw stream.\n\nScan for a raw 7E sync byte, ignoring other bytes. Starting just after sync, decode C S L, L payload bytes, then one check byte. C is channel 0..3, S is sequence 0..255, L is 0..8. The sum of all decoded bytes from C through check must be zero modulo 256. In all these fields, raw 7D must introduce either 7D 5D for 7D or 7D 5E for 7E. All other bytes including raw 7E decode literally: older senders don't quote 7E.\n\nIf valid, consume the whole packet through its check byte (including any internal syncs). If invalid for any reason, including truncation at EOF, print BAD once and discard ONLY the sync byte: resume scanning at the very next raw byte after that sync, even within bytes already examined. Repeat until no sync remains.\n\nEach channel independently remembers its last accepted data packet, initially none. Apply the first matching rule to each valid packet:\n- L=0: forget that channel's data regardless of S; print RESET C.\n- Otherwise if no data remembered or S is the successor modulo 256, remember this data and print DATA C S HEX.\n- If S and the entire decoded payload equal the remembered data print DUP C. Otherwise print GAP C. DUP, GAP and BAD never change memory.\n\nPrint one line per event with single spaces, canonical decimal C and S, and payload HEX as concatenated uppercase two-digit bytes.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "prompt": "Write a C11 serial decoder. Concatenate 0..64 LF-terminated chunks, each containing 0..64 bytes as consecutive two-digit hex pairs (either case, no spaces, well formed).\n\nScan for raw 7E, skipping other bytes. After this sync decode channel C (0..3), sequence S (0..255), length L (0..8), L payload bytes and one check byte, all single-byte values. Their decoded sum including check must be zero modulo 256. In these fields raw 7D must begin 7D 5D (decodes to 7D) or 7D 5E (7E). Other bytes, even raw 7E, decode literally. Chunk boundaries have no effect, even inside an escape.\n\nValid: consume through check, including internal syncs. Invalid for any reason (including truncation at EOF): print BAD once and resume scanning just after the original sync, even within already examined bytes. Repeat until no sync remains.\n\nEach channel remembers its last accepted data, initially none. For valid packets use the first matching rule:\n- L=0: forget that channel's data regardless of S; print RESET C.\n- No data remembered or S follows the remembered sequence modulo 256: remember this data; print DATA C S HEX.\n- Same S and identical decoded payload: print DUP C.\n- Otherwise print GAP C.\nBAD, DUP and GAP never change memory. Print one line per event, single spaces between fields, canonical decimal C and S. HEX is one field of concatenated uppercase two-digit bytes, e.g. DATA 0 255 7E7D00.\n\nUse only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.",
     "design": {
       "skills": "Raw stream resynchronization, variable-width escapes, checksum validation and per-channel replay memory.",
       "rationale": "A speculative decode may cover other packet starts. Only a validated packet commits its wire span; only accepted data advances its channel.",
@@ -222,6 +252,12 @@
         "find": "prev->seq = p[1];\n    prev->size = p[2];\n    memcpy(prev->payload, p + 3, size);",
         "replace": "prev->seq = p[1];\n    if (!prev->size) memcpy(prev->payload, p + 3, size);\n    prev->size = p[2];",
         "case": 14
+      },
+      {
+        "description": "Use a literal sync instead of 5E as the second legal escape suffix.",
+        "find": "v != 0x5d && v != 0x5e",
+        "replace": "v != 0x5d && v != 0x7e",
+        "case": 2
       }
     ],
     "limits": {
@@ -303,12 +339,12 @@
   },
   {
     "id": "c-uart-dma",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "language": "C",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Repair this C11 UART driver replay. The consumer sometimes sees stale data, skips fresh data or underreports loss. Analyzer snapshots are coherent. Only return corrected source; no separate diagnosis.\n\nThe DMA engine writes characters cyclically to six initially empty slots, starting at slot 0. Its 8-bit counter starts at zero, incrementing once per character modulo 256. Input: 0..128 well-formed LF-terminated commands with single spaces.\nDMA T IMAGE: counter (canonical decimal 0..255) and physical slots 0..5 after 0..255 arrivals since the last DMA or startup. Characters are uppercase ASCII letters or digits; never-written slots contain a dot. Overwriting an unread character counts one loss; keep the newest six. Arrivals occur only at DMA commands.\nCOPY N: preview up to N unread characters oldest first without consuming or protecting them. Supersede any previous preview. Print those characters concatenated (or - if none), a space and the decimal loss count since the previous COPY or startup. Reset that tally even for COPY 0.\nDONE N: consume the first N characters of the latest preview, ignoring any of those already overwritten. Do not undo losses or consume replacements, even if identical. At most one DONE per preview; a preview always precedes DONE and N never exceeds the number previewed. N is a digit 0..9 on both commands. Only COPY prints.\n\nLogs from fresh starts (arrows show current stdout):\nDMA 254 EFABCD\nCOPY 6 -> ABCDEF 248\nDONE 6\nDMA 1 EFGHID\nCOPY 2 -> ID 0\n\nDMA 5 ABCDE.\nCOPY 3 -> ABC 0\nDMA 8 GHCDEF\nDONE 3\nCOPY 6 -> FGH 2\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\n#define CAP 6u\n\nstatic char slots[CAP];\nstatic unsigned last, next, used, lost;\n\nstatic void snapshot(unsigned tick, const char *image) {\n    unsigned arrived = (tick + 256u - last) % 256u;\n    last = tick;\n    memcpy(slots, image, CAP);\n    next = tick % CAP;\n    used += arrived;\n    if (used > CAP) {\n        lost = used - CAP;\n        used = CAP;\n    }\n}\n\nstatic void copy(unsigned n) {\n    if (n > used) n = used;\n    unsigned head = (next + CAP - used) % CAP;\n    if (!n) putchar('-');\n    for (unsigned i = 0; i < n; ++i) putchar(slots[(head + i) % CAP]);\n    printf(\" %u\\n\", lost);\n    lost = 0;\n}\n\nstatic void done(unsigned n) {\n    if (n > used) n = used;\n    used -= n;\n}\n\nint main(void) {\n    char cmd[5], image[7];\n    unsigned n;\n    while (scanf(\"%4s%u\", cmd, &n) == 2) {\n        if (!strcmp(cmd, \"DMA\")) {\n            if (scanf(\"%6s\", image) != 1) return 1;\n            snapshot(n, image);\n        } else if (!strcmp(cmd, \"COPY\")) copy(n);\n        else done(n);\n    }\n    return 0;\n}\n",
+    "prompt": "Repair this C11 UART replay: stale data, skipped characters and underreported loss. Analyzer snapshots are coherent. Input: 0..128 well-formed LF-terminated commands with single spaces. Only COPY prints.\n\nDMA T IMAGE: 0..255 characters arrived since the last DMA or startup; arrivals occur only here. T is the resulting count since startup modulo 256 (canonical decimal). Each arrival writes one slot, cycling through 0..5 starting at 0. IMAGE shows all physical slots 0..5 afterward (uppercase ASCII letters or digits; dot for never written). Keep the newest six; each unread character overwritten counts as one loss.\nCOPY N: replace the previous preview with the oldest N unread characters (or all if fewer), without consuming or protecting them. Print those characters concatenated (or - if empty), a space and the loss count since the previous COPY or startup in canonical decimal. Reset this tally even on COPY 0.\nDONE N: of the first N characters of the latest preview, consume only those still present. Never consume replacements, even identical ones, or undo losses. At most one DONE per COPY, possibly after intervening DMA commands. N is a digit 0..9; DONE always has a preview of at least N characters.\n\nBuggy output from two fresh starts (arrows are annotations):\nDMA 254 EFABCD\nCOPY 6 -> ABCDEF 248\nDONE 6\nDMA 1 EFGHID\nCOPY 2 -> ID 0\n\nDMA 5 ABCDE.\nCOPY 3 -> ABC 0\nDMA 8 GHCDEF\nDONE 3\nCOPY 6 -> FGH 2\n\nUse only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\n#define CAP 6u\n\nstatic char slots[CAP];\nstatic unsigned last, next, used, lost;\n\nstatic void snapshot(unsigned tick, const char *image) {\n    unsigned arrived = (tick + 256u - last) % 256u;\n    last = tick;\n    memcpy(slots, image, CAP);\n    next = tick % CAP;\n    used += arrived;\n    if (used > CAP) {\n        lost = used - CAP;\n        used = CAP;\n    }\n}\n\nstatic void copy(unsigned n) {\n    if (n > used) n = used;\n    unsigned head = (next + CAP - used) % CAP;\n    if (!n) putchar('-');\n    for (unsigned i = 0; i < n; ++i) putchar(slots[(head + i) % CAP]);\n    printf(\" %u\\n\", lost);\n    lost = 0;\n}\n\nstatic void done(unsigned n) {\n    if (n > used) n = used;\n    used -= n;\n}\n\nint main(void) {\n    char cmd[5], image[7];\n    unsigned n;\n    while (scanf(\"%4s%u\", cmd, &n) == 2) {\n        if (!strcmp(cmd, \"DMA\")) {\n            if (scanf(\"%6s\", image) != 1) return 1;\n            snapshot(n, image);\n        } else if (!strcmp(cmd, \"COPY\")) copy(n);\n        else done(n);\n    }\n    return 0;\n}\n",
     "design": {
       "skills": "DMA counter and slot clocks, delayed consumer acknowledgement, cumulative overwrite loss.",
       "rationale": "Preview and acknowledgement refer to the same arrivals even when the slot contents have changed. Losses can consume some or all of that prefix before acknowledgement.",
@@ -364,6 +400,18 @@
         "find": "lost = 0;",
         "replace": "if (n) lost = 0;",
         "case": 4
+      },
+      {
+        "description": "Discard a whole preview after losing even one acknowledged byte.",
+        "find": "if (n > lost) used -= n - lost;",
+        "replace": "if (!lost) used -= n;",
+        "case": 8
+      },
+      {
+        "description": "Return the newest rather than oldest N unread characters.",
+        "find": "next + CAP - used",
+        "replace": "next + CAP - n",
+        "case": 1
       }
     ],
     "limits": {
@@ -374,16 +422,16 @@
   },
   {
     "id": "c-snapshot-pool",
-    "version": "1.1.0",
+    "version": "2.0.0",
     "language": "C",
     "category": "bugfix",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Fix this defective C11 program, preserving all specified behavior. Repair this in-memory snapshot store. Four handles (0..3), initially absent, share a fixed pool of four physical pages. Every live handle maps its six characters to two pages, positions 0..2 and 3..5 in order. Each page is free exactly when no handle references it. There is no deduplication by content.\n\nInput is 0 to 128 syntactically valid LF-terminated commands with single spaces. H, S, D are handle numbers. P is a digit 0..9. W consists of 1..6 characters from uppercase ASCII letters and the digit 0.\nNEW H: if present report BUSY; otherwise allocate two distinct fresh pages initialized to the six characters 000000.\nCLONE S D: if S is absent report MISSING; otherwise replace D (present or absent) with a shared snapshot of S, releasing any previous mappings of D. A live self-clone succeeds and does nothing.\nDROP H: release H if present. Always succeeds.\nWRITE H P W: if H is absent report MISSING. Otherwise overwrite starting at zero-based position P; if any character would be outside 0..5 report RANGE. Keep all other handles unchanged. Each page whose content changes and which is shared must be replaced in H by a fresh private one. Update private pages in place. Never detach an unchanged page, even when the write overlaps it.\nREAD H: print the six characters or MISSING if absent.\nFREE: print the number of free physical pages as a decimal digit.\n\nIf an otherwise valid command needs more pages than are free, report FULL. All errors leave everything unchanged, including the free count and sharing relationships. Each command emits exactly one line; print OK for successful mutations (including no-ops) and otherwise the specified result.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\ntypedef struct {\n    int refs;\n    char bytes[3];\n} Page;\n\nstatic Page pages[4];\nstatic int map[4][2] = {{-1,-1}, {-1,-1}, {-1,-1}, {-1,-1}};\n\nstatic int reserve(void) {\n    for (int i = 0; i < 4; ++i) {\n        if (pages[i].refs == 0) {\n            pages[i].refs = 1;\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void drop(int h) {\n    for (int j = 0; j < 2; ++j) {\n        int p = map[h][j];\n        if (p >= 0) --pages[p].refs;\n        map[h][j] = -1;\n    }\n}\n\nstatic const char *create(int h) {\n    if (map[h][0] >= 0) return \"BUSY\";\n    for (int j = 0; j < 2; ++j) {\n        int p = reserve();\n        if (p < 0) {\n            drop(h);\n            return \"FULL\";\n        }\n        memset(pages[p].bytes, '0', 3);\n        map[h][j] = p;\n    }\n    return \"OK\";\n}\n\nstatic const char *clone_to(int src, int dst) {\n    if (map[src][0] < 0) return \"MISSING\";\n    if (src == dst) return \"OK\";\n    for (int j = 0; j < 2; ++j) {\n        map[dst][j] = map[src][j];\n        ++pages[map[dst][j]].refs;\n    }\n    return \"OK\";\n}\n\nstatic const char *patch(int h, int pos, const char *word) {\n    if (map[h][0] < 0) return \"MISSING\";\n    int n = (int)strlen(word);\n    if (pos + n > 6) return \"RANGE\";\n    char next[6];\n    for (int j = 0; j < 2; ++j)\n        memcpy(next + 3*j, pages[map[h][j]].bytes, 3);\n    memcpy(next + pos, word, n);\n\n    int copy[2] = {-1, -1};\n    for (int j = 0; j < 2; ++j) {\n        Page *old = &pages[map[h][j]];\n        if (old->refs == 1 || pos >= 3*j + 3 || pos + n <= 3*j) continue;\n        copy[j] = reserve();\n        if (copy[j] < 0) {\n            return \"FULL\";\n        }\n    }\n    for (int j = 0; j < 2; ++j) {\n        if (copy[j] >= 0) {\n            --pages[map[h][j]].refs;\n            map[h][j] = copy[j];\n        }\n        memcpy(pages[map[h][j]].bytes, next + 3*j, 3);\n    }\n    return \"OK\";\n}\n\nint main(void) {\n    char op[6], word[7];\n    int h, arg;\n    while (scanf(\"%5s\", op) == 1) {\n        if (!strcmp(op, \"FREE\")) {\n            int free_count = 0;\n            for (int i = 0; i < 4; ++i) free_count += pages[i].refs == 0;\n            printf(\"%d\\n\", free_count);\n            continue;\n        }\n        if (scanf(\"%d\", &h) != 1) return 1;\n        if (!strcmp(op, \"NEW\")) puts(create(h));\n        else if (!strcmp(op, \"DROP\")) {\n            drop(h);\n            puts(\"OK\");\n        } else if (!strcmp(op, \"CLONE\")) {\n            if (scanf(\"%d\", &arg) != 1) return 1;\n            puts(clone_to(h, arg));\n        } else if (!strcmp(op, \"WRITE\")) {\n            if (scanf(\"%d%6s\", &arg, word) != 2) return 1;\n            puts(patch(h, arg, word));\n        } else if (map[h][0] < 0) puts(\"MISSING\");\n        else {\n            for (int j = 0; j < 2; ++j) fwrite(pages[map[h][j]].bytes, 1, 3, stdout);\n            putchar('\\n');\n        }\n    }\n    return 0;\n}\n",
+    "prompt": "Repair this C11 snapshot store. Handles 0..3 start absent. Each live handle maps two ordered halves (0 and 1, three characters each) to a pool of four physical pages. A page is free iff no mapping refers to it. No content deduplication.\n\nInput: 0..128 well-formed LF-terminated commands with single spaces. H,S,D are handle digits.\nNEW H: BUSY if live, else create 000000 on two distinct fresh pages.\nCLONE S D: replace or create D sharing both mappings of S, releasing D's previous mappings.\nTWIN S I D: like CLONE but both halves share S's half I (0 or 1). Both commands use the original S even if S=D; absent S gives MISSING.\nDROP H: release H if present.\nWRITE H P W: MISSING if absent, else overwrite at zero-based position P (one digit 0..9) with W (1..6 uppercase ASCII letters or zeros); RANGE if any position outside 0..5. Preserve all unchanged mappings, including other handles. Each half whose bytes change must end on its own private page, even if both results match. Reuse pages no longer needed by unchanged mappings; fail only if the final state cannot fit.\nREAD H: print contents or MISSING.\nFREE: print free page count as a digit.\n\nPrint one line per command: specified result, FULL on insufficient pages for an otherwise valid command, or OK for successful mutations (including no-ops). Errors change nothing, including sharing and free count.\n\nUse only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <string.h>\n\nstatic char data[5][3];\nstatic int refs[5], map[4][2];  // page zero means absent\n\nstatic int take(void) {\n    for (int p = 1; p <= 4; ++p)\n        if (!refs[p]) {\n            refs[p] = 1;\n            return p;\n        }\n    return 0;\n}\n\nstatic void drop(int h) {\n    for (int i = 0; i < 2; ++i) {\n        int p = map[h][i];\n        if (p) --refs[p];\n        map[h][i] = 0;\n    }\n}\n\nstatic const char *create(int h) {\n    if (map[h][0]) return \"BUSY\";\n    for (int i = 0; i < 2; ++i) {\n        int p = take();\n        if (!p) {\n            drop(h);\n            return \"FULL\";\n        }\n        map[h][i] = p;\n        memset(data[p], '0', 3);\n    }\n    return \"OK\";\n}\n\nstatic const char *share(int s, int d, int half) {\n    if (!map[s][0]) return \"MISSING\";\n    if (s == d) return \"OK\";\n    int a = map[s][0], b = map[s][1];\n    if (half >= 0) {\n        a = map[s][half];\n        b = a;\n    }\n    map[d][0] = a;\n    map[d][1] = b;\n    ++refs[a];\n    ++refs[b];\n    return \"OK\";\n}\n\nstatic const char *patch(int h, int pos, const char *w) {\n    int *m = map[h];\n    if (!m[0]) return \"MISSING\";\n    int n = (int)strlen(w);\n    if (pos + n > 6) return \"RANGE\";\n    char next[6];\n    for (int i = 0; i < 2; ++i) memcpy(next + 3*i, data[m[i]], 3);\n    memcpy(next + pos, w, n);\n\n    for (int i = 0; i < 2; ++i) {\n        int p = m[i];\n        if (refs[p] == 1 || pos >= 3*i + 3 || pos + n <= 3*i) continue;\n        int q = take();\n        if (!q) return \"FULL\";\n        --refs[p];\n        m[i] = q;\n    }\n    for (int i = 0; i < 2; ++i) memcpy(data[m[i]], next + 3*i, 3);\n    return \"OK\";\n}\n\nint main(void) {\n    char line[20];\n    for (;;) {\n        char *input = fgets(line, sizeof line, stdin);\n        if (!input) break;\n        line[strcspn(line, \"\\n\")] = 0;\n        if (line[0] == 'F') {\n            int n = 0;\n            for (int p = 1; p <= 4; ++p) n += !refs[p];\n            printf(\"%d\\n\", n);\n            continue;\n        }\n        char *args = strchr(line, ' ') + 1;\n        int h = args[0] - '0';\n        switch (line[0]) {\n        case 'N': puts(create(h)); break;\n        case 'D': drop(h); puts(\"OK\"); break;\n        case 'C': puts(share(h, args[2]-'0', -1)); break;\n        case 'T': puts(share(h, args[4]-'0', args[2]-'0')); break;\n        case 'W': puts(patch(h, args[2]-'0', args+4)); break;\n        case 'R':\n            if (!map[h][0]) puts(\"MISSING\");\n            else printf(\"%.3s%.3s\\n\", data[map[h][0]], data[map[h][1]]);\n        }\n    }\n    return 0;\n}\n",
     "design": {
-      "skills": "Copy-on-write aliasing, page ownership, resource exhaustion and atomic writes.",
-      "rationale": "An update may need zero, one or two fresh pages depending on both content and sharing. A failed reservation must not affect future allocations.",
-      "risk": "Value checks alone miss lost reservations and early detachment. Probe private-first failure, retry, partially shared overwrite and unchanged overlaps with just one free page."
+      "skills": "Copy-on-write with repeated page identities, destination replacement and failure atomicity.",
+      "rationale": "A private handle can have two references to one page. A write may free one of those references and change the cost of detaching the other half.",
+      "risk": "Probe self-remapping, one free page with and without an external alias, unsuccessful allocation then retry, unchanged overlaps and private-first failures."
     },
     "source_file": "main.c",
     "compile": [
@@ -401,40 +449,64 @@
     "vectors": "benchmarks/c/snapshot-pool/vectors.json",
     "mutations": [
       {
-        "description": "Leak the first reservation when detaching the second page fails.",
-        "find": "if (copy[0] >= 0) --pages[copy[0]].refs;\n            return \"FULL\";",
-        "replace": "return \"FULL\";",
+        "description": "Leak the allocated page on rollback of a two-page write.",
+        "find": "--refs[m[0]];",
+        "replace": "",
         "case": 2
       },
       {
-        "description": "Detach every touched shared page even if its bytes are unchanged.",
-        "find": "old->refs == 1 || !memcmp(old->bytes, next + 3*j, 3)",
-        "replace": "old->refs == 1 || pos >= 3*j + 3 || pos + n <= 3*j",
+        "description": "Detach every touched shared page even on unchanged data.",
+        "find": "!memcmp(data[p], next + 3*i, 3)",
+        "replace": "pos >= 3*i + 3 || pos + n <= 3*i",
         "case": 3
       },
       {
-        "description": "Forget to release the live clone destination.",
-        "find": "drop(dst);\n    for (int j = 0; j < 2; ++j)",
-        "replace": "for (int j = 0; j < 2; ++j)",
+        "description": "Forget to release the previous destination.",
+        "find": "drop(d);",
+        "replace": "",
         "case": 4
       },
       {
-        "description": "Publish a private page before discovering that a later shared page cannot detach.",
-        "find": "Page *old = &pages[map[h][j]];",
-        "replace": "Page *old = &pages[map[h][j]];\n        if (old->refs == 1) memcpy(old->bytes, next + 3*j, 3);",
+        "description": "Publish private content before later allocation can fail.",
+        "find": "int p = m[i];",
+        "replace": "int p = m[i];\n        if (refs[p] == 1) memcpy(data[p], next + 3*i, 3);",
         "case": 7
       },
       {
-        "description": "Fail NEW after reserving one page, losing it without publishing a handle.",
+        "description": "Leak a partial NEW reservation.",
         "find": "drop(h);\n            return \"FULL\";",
-        "replace": "map[h][0] = -1;\n            return \"FULL\";",
+        "replace": "map[h][0] = 0;\n            return \"FULL\";",
         "case": 2
       },
       {
-        "description": "Treat a pair of owners as private, modifying the other snapshot.",
-        "find": "old->refs == 1",
-        "replace": "old->refs <= 2",
+        "description": "Treat two owners as private.",
+        "find": "refs[p] == 1",
+        "replace": "refs[p] <= 2",
         "case": 1
+      },
+      {
+        "description": "Treat all self-remaps as no-ops.",
+        "find": "int a = map[s]",
+        "replace": "if (s == d) return \"OK\";\n    int a = map[s]",
+        "case": 11
+      },
+      {
+        "description": "Use entry reference counts even when a split has released the other reference.",
+        "find": "refs[p] == 1",
+        "replace": "refs[p] == 1 && !(i == 1 && first == p && m[0] != first)",
+        "case": 11
+      },
+      {
+        "description": "Count owners rather than mappings for repeated pages.",
+        "find": "++refs[b];",
+        "replace": "if (b != a) ++refs[b];",
+        "case": 13
+      },
+      {
+        "description": "Skip detachment when both halves share a page, overlooking external aliases.",
+        "find": "refs[p] == 1",
+        "replace": "refs[p] == 1 || (m[0] == m[1] && refs[p] == 3)",
+        "case": 14
       }
     ],
     "limits": {
@@ -445,12 +517,12 @@
   },
   {
     "id": "c-bounded-log",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "language": "C",
     "category": "instruction_following",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Write a complete C11 program. Preserve the diagnostic interface of a bounded C-string renderer. Each of 0 to 64 LF-terminated lines has the form C:HEX. C is a single decimal digit 0..9 (destination capacity including the final NUL). After the colon there are 0 to 64 printable ASCII characters (space through ~). Require consecutive pairs of hex digits, either case. On an odd length or any non-hex character print only ERROR, even for an error beyond the output limit.\n\nEach decoded byte produces one indivisible token. A double quote or backslash becomes that character prefixed with a backslash. Copy all other bytes 0x20..0x7E literally. Render every other byte, including 00, as the four characters \\xHH with uppercase hex. Do not reinterpret the tokens.\n\nPrint STATUS:NEEDED:CONSUMED:[PREFIX] with literal colons and brackets. NEEDED is the full rendered length excluding the terminator. STATUS is OK if NEEDED < C and CUT otherwise, including CUT for C=0 even on empty input. PREFIX is the longest initial sequence of complete tokens fitting in max(C-1,0) characters. Never skip a token to fit a later one. CONSUMED counts decoded bytes represented in that prefix, not hex characters. Use canonical decimal, keep spaces and punctuation in PREFIX, and do not print any NUL.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.",
+    "prompt": "Implement bounded C-string rendering. Process 0..64 LF-terminated lines independently, printing one line per input line. Each starts with a decimal digit C (capacity including NUL), then a colon and 0..64 printable ASCII characters (space through ~). Decode the suffix as consecutive hex pairs, either case. For odd length or any non-hex character, even beyond the output limit, print ERROR for that line and continue.\n\nEach byte gives one indivisible token. Prefix each double quote or backslash with a backslash. Copy other 0x20..0x7E bytes literally. Render all others, including 00, as four characters \\xHH with uppercase hex.\n\nFor valid input print STATUS:NEEDED:CONSUMED:[PREFIX] with literal punctuation, canonical decimal counts and no NUL.\n- NEEDED: full rendered length excluding NUL.\n- STATUS: OK if NEEDED < C, else CUT (even for empty data at C=0).\n- PREFIX: longest initial sequence of whole tokens fitting in max(C-1,0) characters. Never skip a token to fit a later one.\n- CONSUMED: number of decoded bytes represented in PREFIX.\n\nUse only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.",
     "design": {
       "skills": "Compatibility with a bounded C-string API, hex validation and atomic escapes.",
       "rationale": "The full rendering length, consumed input and visible prefix advance differently. A capacity cut cannot stop validation.",
@@ -488,6 +560,18 @@
         "find": "needed, consumed, buffer);",
         "replace": "used, consumed, buffer);",
         "case": 3
+      },
+      {
+        "description": "Abort the stream on an odd-length record.",
+        "find": "render(line + 2, line[0] - '0');",
+        "replace": "render(line + 2, line[0] - '0');\n        if ((strlen(line) - 2) % 2) break;",
+        "case": 4
+      },
+      {
+        "description": "Stop validating the suffix once output space is exhausted.",
+        "find": "int a = hex(s[0]), b = hex(s[1]);",
+        "replace": "if (needed + 1 >= cap) break;\n        int a = hex(s[0]), b = hex(s[1]);",
+        "case": 4
       }
     ],
     "limits": {
@@ -498,16 +582,16 @@
   },
   {
     "id": "c-fence-retry",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "C",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "diagnosis",
-    "prompt": "A display HAL writes diagnostics into the wrong trace after a frame retries. Diagnose this single-threaded C11 model, not OS calls. Only listed operations occur. Initially only handles 0..7 are live, all to distinct objects; the job starts as {7,-1} and owns fence 7. Open and duplicate always allocate the lowest vacant number. A duplicate is an independent handle to the same object. release closes the current occupant of a number.\n\nqueue takes ownership on entry without checking object type. On AGAIN it closes its argument before returning; on OK the worker holds it until finish, which closes it. The job must retain the original fence until OK and may cache an unsubmitted duplicate for retry. service executes the listed trace operations in order. Each trace records its handle number at open. Appending uses that number, not object identity: a live trace gets the bytes; otherwise append fails.\n\ntypedef struct { int fence, staged; } Job;\nenum { OK, AGAIN };\nint ready(void), duplicate(int), queue(int);\nvoid service(void), release(int);\n\nstatic int send(int *slot) {\n    if (!ready()) return AGAIN;\n    int fd = *slot;\n    *slot = -1;\n    return queue(fd);\n}\n\nint attempt(Job *j) {\n    if (j->staged < 0) j->staged = duplicate(j->fence);\n    Job next = *j;\n    int rc = send(&next.staged);\n    service();\n    if (rc == OK) {\n        release(next.fence);\n        next.fence = -1;\n        *j = next;\n    }\n    return rc;\n}\n\nSame job, chronological log:\n1 ready=0; service: open A; returned AGAIN\n2 ready=1; queue returned AGAIN; service: close A, open B, open C; returned AGAIN\n3 ready=0; service: append to B succeeded; returned AGAIN\n4 ready=1; queue returned OK; service: close C, open D; returned OK\n5 worker finish, then open E, open F, append using B's recorded number\n\nSelect one root cause, all and only true checkpoint observations as evidence, and the final append's impact. Return exactly one JSON object with keys root_cause (string ID), evidence (array of distinct string IDs, order irrelevant), impact (string ID). No prose.\n\nRoot cause:\nR1: The not-ready path drops the unsubmitted duplicate, leaving the job with a stale number before the first queue call.\nR2: On success the worker receives the original fence number, so success cleanup closes its handle before finish.\nR3: Closing C during service 4 frees the handle already accepted by the worker.\nR4: Committing job state only on success loses an ownership transfer on one AGAIN path.\n\nEvidence:\nE1: A gets 9 and the first attempt leaves a live duplicate cached.\nE2: Just after send in attempt 2, next.staged and j->staged are both -1.\nE3: On return from attempt 2, j->staged equals B's recorded number.\nE4: The successful append in attempt 3 targets the same object later accepted by queue.\nE5: During service 4, D gets 7 because the job's original has already closed.\nE6: Worker finish closes the last live handle to the original fence object.\nE7: E reuses the number originally occupied by the job's fence.\n\nImpact:\nI1: The append writes to F.\nI2: The append writes to E.\nI3: The append fails because B's number is still vacant.\nI4: The append writes to D.",
+    "prompt": "Diagnose a single-threaded C11 display job, initially {7,-1}. Handles 0..7 alone start live, all distinct. Open creates a trace; duplicate adds a handle to the same object. Both take the lowest vacant number. Release closes a number's current occupant. Append uses a recorded number, writing to its current trace or failing if none.\n\nThe job owns fence 7 until OK and may cache an unsubmitted duplicate. queue takes ownership on entry without type checks. On AGAIN it holds the handle until reap closes it; on OK until worker finish closes it. Only listed operations occur.\n\ntypedef struct { int fence, staged; } Job;\nenum { OK, AGAIN };\nint ready(void), duplicate(int), queue(int);\nvoid service(void), release(int);\n\nstatic int send(int *slot) {\n    if (!ready()) return AGAIN;\n    int fd = *slot;\n    *slot = -1;\n    return queue(fd);\n}\n\nint attempt(Job *j) {\n    if (j->staged < 0) j->staged = duplicate(j->fence);\n    Job next = *j;\n    int rc = send(&next.staged);\n    service();\n    if (rc == OK) {\n        release(next.fence);\n        next.fence = -1;\n        *j = next;\n    }\n    return rc;\n}\n\nFour attempts on that job, then final actions (service actions left to right):\n1 ready=0; service: open A\n2 ready=1, queue returns AGAIN; service: close A, open B\n3 ready=0; service: reap, duplicate B as C, append via B succeeds\n4 ready=1, queue returns OK; service: close B, open D\n5 worker finish, open E, open F, append via C's recorded number\n\nReturn only a JSON object: root_cause (one ID), evidence (all and only true checkpoint IDs, array in any order without duplicates), impact (one ID). Use string IDs.\n\nRoot cause:\nR1: Not-ready drops the cached duplicate before the first queue call.\nR2: Success cleanup closes the worker's accepted handle.\nR3: Closing B also closes C, invalidating a correctly queued fence.\nR4: Committing only on OK loses an ownership transfer on one AGAIN path.\n\nEvidence:\nE1: A gets 9 and the first return leaves a live duplicate cached.\nE2: Both staged fields are -1 just after send in attempt 2.\nE3: At return 2, the job caches a number still live but owned by queue.\nE4: The append in service 3 targets the object accepted in attempt 4.\nE5: D gets 7 because the original fence has closed before service 4.\nE6: Worker finish closes the last handle to the fence object.\nE7: E takes the original fence number.\n\nImpact of final append:\nI1: Writes to F.\nI2: Writes to E.\nI3: Fails on a vacant number.\nI4: Writes to D.",
     "design": {
-      "skills": "Ownership transfer on partial failure, shallow-copy rollback and handle recycling.",
-      "rationale": "Identical AGAIN results have different resource lifetimes. A stale cache hit can succeed twice before the worker closes the wrong resource.",
-      "risk": "The trace write in the middle succeeds, so vacancy alone is not the diagnosis. Track service before success cleanup and allocator order after worker finish."
+      "skills": "Deferred close, value-copy rollback and independent aliases to a recycled handle's object.",
+      "rationale": "An invalid cache entry can still be live. Reap and duplicate change the object behind it before the next send.",
+      "risk": "A=9; the consuming AGAIN leaves 8 in the original job, -1 in next. B=9; C=8 aliases B after reap. D reuses 9 before success cleanup closes 7. Finish frees 8, so E=7, F=8."
     },
     "diagnosis": {
       "answer": {
@@ -629,159 +713,50 @@
   },
   {
     "id": "c-review-option-block",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "C",
     "category": "review",
     "difficulty": "hard",
     "kind": "review",
-    "prompt": "Review this C11 parser. Input is an array of n bytes (1..512, values 0..255); out is a separate writable object. A block consists of complete fields: one-byte tag, one-byte length, then exactly that many value bytes. Require exactly one tag 1 containing a two-byte big-endian port. Tag 2 is optional, contains one byte 0 or 1, defaults to 0 and may repeat only with the same value. Skip tags 128..255 including zero-length extensions. No other tags or padding. Return 1 and publish both settings on success; otherwise return 0 leaving the output untouched.\n\nSelect every real contract violation from the candidates and no others. Return exactly one JSON object of the form {\"selected_ids\":[\"ID\"]}, without other keys or prose. Order is irrelevant; duplicates are forbidden.\n\n#include <stddef.h>\n\ntypedef struct { const unsigned char *p; size_t left; } Cursor;\ntypedef struct { unsigned tag, len; const unsigned char *value; } Field;\ntypedef struct { unsigned port, flag; } Settings;\n\nstatic int take(Cursor *c, Field *f) {\n    if (c->left < 2) return 0;\n    unsigned tag = c->p[0], n = c->p[1];\n    c->left -= 2;\n    c->p += 2;\n    if (c->left < n) return 0;\n    *f = (Field){tag, n, c->p};\n    c->left -= n;\n    c->p += n;\n    return 1;\n}\n\nint parse(const unsigned char *p, size_t n, Settings *out) {\n    Cursor cur = {p, n};\n    Field field;\n    const Field *flag = NULL;\n    Settings next = {0, 0};\n    int have_port = 0;\n    while (take(&cur, &field)) {\n        if (field.tag == 1) {\n            if (field.len != 2 || have_port) return 0;\n            next.port = 256u * field.value[0] + field.value[1];\n            have_port = 1;\n        } else if (field.tag == 2) {\n            if (field.len != 1 || field.value[0] > 1) return 0;\n            if (flag && flag->value[0] != field.value[0]) return 0;\n            flag = &field;\n            next.flag = flag->value[0];\n        } else if (field.tag < 128) return 0;\n    }\n    if (cur.left || !have_port) return 0;\n    *out = next;\n    return 1;\n}\n\nCandidates:\nA: After a port, an extension declaring two value bytes with only one available can be accepted.\nB: A flag of 1, then a port, then a flag of 0 can succeed and publish 0.\nC: A final zero-length extension can cause the parser to read past the input through the saved flag pointer.\nD: A complete port followed by a tag 2 header declaring length one but no value can succeed and publish the default flag.\nE: After a flag and a port, a lone trailing tag byte can be accepted.\nF: If a port separates two identical flags, its high byte can cause the second flag to be rejected as conflicting.\nG: A final complete extension can overwrite a previously decoded flag in the published settings.",
+    "prompt": "Review this C11 parser. Input: 1..512 bytes (0..255), out separate and writable. Each field is a tag byte, length byte and exactly that many value bytes. Require exactly one tag 1 (two-byte big-endian port). Optional tag 2 is a one-byte flag (0 or 1, default 0); repeats must agree. Skip tags 128..255 even with zero length. No other tags or padding. Return 1 and publish both values on success; else return 0 without changing out.\n\nSelect every real contract violation listed. Return only {\"selected_ids\":[\"ID\"]} as JSON with distinct IDs in any order.\n\n#include <stddef.h>\n\ntypedef struct { const unsigned char *p; size_t left; } Cursor;\ntypedef struct { unsigned tag, len; const unsigned char *value; } Field;\ntypedef struct { unsigned port, flag; } Settings;\n\nstatic int take(Cursor *c, Field *f) {\n    if (c->left < 2) return 0;\n    unsigned tag = c->p[0], n = c->p[1];\n    c->left -= 2;\n    c->p += 2;\n    if (c->left < n) return 0;\n    *f = (Field){tag, n, c->p};\n    c->left -= n;\n    c->p += n;\n    return 1;\n}\n\nint parse(const unsigned char *p, size_t n, Settings *out) {\n    Cursor cur = {p, n};\n    Field slots[2];\n    unsigned i = 0;\n    const Field *flag = NULL;\n    Settings next = {0, 0};\n    int have_port = 0;\n    while (take(&cur, &slots[i])) {\n        Field *f = &slots[i];\n        i ^= 1;\n        if (f->tag == 1) {\n            if (f->len != 2 || have_port) return 0;\n            next.port = 256u * f->value[0] + f->value[1];\n            have_port = 1;\n        } else if (f->tag == 2) {\n            if (f->len != 1 || f->value[0] > 1) return 0;\n            if (flag && (flag->len != 1 || flag->value[0] != f->value[0])) return 0;\n            flag = f;\n            next.flag = flag->value[0];\n        } else if (f->tag < 128) return 0;\n    }\n    if (cur.left || !have_port) return 0;\n    *out = next;\n    return 1;\n}\n\nCandidates:\nA: After a port, an extension declaring two bytes with only one available can be accepted.\nB: Flag 1, port, flag 0 can succeed and publish 0.\nC: Flag 1, port, empty extension can read beyond input via the saved flag.\nD: A port then a flag header declaring one byte with none available can succeed and publish 0 as flag.\nE: Flag 0, port, lone trailing tag byte can succeed.\nF: Flag 1, empty extension, port, flag 1 can be rejected as conflicting.\nG: Flag 1, port, extension containing one zero can publish 0 as flag.",
     "design": {
-      "skills": "Cursor ownership on failed extraction and aliasing of borrowed field descriptors.",
-      "rationale": "Review must distinguish a descriptor from the bytes it views, and a partly consumed header from a clean end of input.",
-      "risk": "B: take overwrites the object flag points to, so conflict checks compare the current field with itself (not the port in F). D: the truncated value leaves zero remaining after the header; A and E leave one. No read through flag occurs on an extension, and next.flag holds a value copy (C, G)."
+      "skills": "Partially consumed headers and aliases to reused descriptor slots.",
+      "rationale": "The conflict check may see a replacement field or the new flag itself. Recover the descriptor reuse distance as well as the remaining input length.",
+      "risk": "B compares slot 0 with itself. F compares against the port in slot 0. D leaves zero bytes; A and E leave one. Extensions do not dereference the saved descriptor or change the copied output (C/G)."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "After a port, an extension declaring two value bytes with only one available can be accepted."
+          "description": "After a port, an extension declaring two bytes with only one available can be accepted."
         },
         {
           "id": "B",
-          "description": "A flag of 1, then a port, then a flag of 0 can succeed and publish 0."
+          "description": "Flag 1, port, flag 0 can succeed and publish 0."
         },
         {
           "id": "C",
-          "description": "A final zero-length extension can cause the parser to read past the input through the saved flag pointer."
+          "description": "Flag 1, port, empty extension can read beyond input via the saved flag."
         },
         {
           "id": "D",
-          "description": "A complete port followed by a tag 2 header declaring length one but no value can succeed and publish the default flag."
+          "description": "A port then a flag header declaring one byte with none available can succeed and publish 0 as flag."
         },
         {
           "id": "E",
-          "description": "After a flag and a port, a lone trailing tag byte can be accepted."
+          "description": "Flag 0, port, lone trailing tag byte can succeed."
         },
         {
           "id": "F",
-          "description": "If a port separates two identical flags, its high byte can cause the second flag to be rejected as conflicting."
+          "description": "Flag 1, empty extension, port, flag 1 can be rejected as conflicting."
         },
         {
           "id": "G",
-          "description": "A final complete extension can overwrite a previously decoded flag in the published settings."
+          "description": "Flag 1, port, extension containing one zero can publish 0 as flag."
         }
       ],
       "answer_ids": [
         "B",
-        "D"
-      ],
-      "scoring": {
-        "method": "exact_set",
-        "reject_duplicates": true,
-        "reject_extra_keys": true
-      },
-      "faulty_answers": [
-        {
-          "selected_ids": [
-            "A",
-            "B",
-            "D"
-          ]
-        },
-        {
-          "selected_ids": [
-            "D"
-          ]
-        },
-        {
-          "selected_ids": [
-            "B",
-            "C",
-            "D"
-          ]
-        },
-        {
-          "selected_ids": [
-            "B"
-          ]
-        },
-        {
-          "selected_ids": [
-            "B",
-            "D",
-            "E"
-          ]
-        },
-        {
-          "selected_ids": [
-            "B",
-            "D",
-            "F"
-          ]
-        },
-        {
-          "selected_ids": [
-            "B",
-            "D",
-            "G"
-          ]
-        }
-      ]
-    },
-    "limits": {
-      "output_bytes": 4096
-    }
-  },
-  {
-    "id": "c-review-draining-slot",
-    "version": "2.0.0",
-    "language": "C",
-    "category": "review",
-    "difficulty": "expert",
-    "kind": "review",
-    "prompt": "Review this single-threaded C11 manager. Two initially vacant slots (indices 0 and 1); calls use valid indices and positive unsigned keys. OPEN keys are fresh. Other calls may use stale keys. OPEN requires vacancy and starts active with no pins. All other operations require the current key. PIN adds a pin while active (max 3); PUT releases one existing pin even while draining. RETIRE moves active to draining. RESUME cancels a draining retirement and returns to active, preserving pins. Rejected calls must have no effect.\n\nA retirement is ready when draining with no pins. Each pump must complete exactly the retirements ready at entry that have not since been canceled, in index order. A new RETIRE after RESUME is a different retirement even under the same key. Completion vacates the slot and calls completed once with its old key. The callback may synchronously issue any finite sequence of change calls on either slot, but not pump. Any retirement newly ready during callbacks waits for the next pump; preserve all such work. No other reentry or direct field access.\n\nSelect every real contract violation from the candidates and no others. Return exactly one JSON object of the form {\"selected_ids\":[\"ID\"]}, without other keys or prose. Order is irrelevant; duplicates are forbidden.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    unsigned batch = ready;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(batch & (1u << i)) || !s->draining) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nCandidates:\nA: With both slots ready at entry, callback 0 can RESUME, PIN and RETIRE slot 1, yet this pump can vacate slot 1 with an outstanding pin.\nB: With only slot 0 ready, callback 0 releasing the final pin of draining slot 1 can cause that retirement to disappear from all future pumps.\nC: With both slots ready, callback 0 doing only RESUME on slot 1 can still be followed by completion of slot 1 in this pump.\nD: If a callback opens a fresh generation in its just-vacated slot and retires it immediately, subsequent pumps alone can fail to complete it forever.\nE: A RESUME followed by RETIRE of an unpinned slot before entering pump can schedule two callbacks for that slot in that same pump.\nF: With both slots ready, callback 0 can RESUME and immediately RETIRE slot 1 without pinning it; the replacement retirement can be completed one pump too soon.\nG: After callback 0 reopens slot 0 and pins it, a PUT using the completed key can succeed and consume the new pin.\nH: With slot 1 alone ready, its callback can retire an active unpinned slot 0 and cause completion of slot 0 before this pump returns.",
-    "design": {
-      "skills": "Deferred reclamation, pin lifetime and cancellation of a captured retirement under synchronous reentry.",
-      "rationale": "A bit is neither a retirement identity nor proof that a slot remains eligible. A snapshot can outlive a cancellation and its final cleanup can steal a new generation's work.",
-      "risk": "A and F: after RESUME/RETIRE the batch bit still selects slot 1; the live draining check alone admits even a pinned replacement. D: same-slot retirement sets a bit erased by the final clear. An absent entry bit survives for next time (B, H); RESUME alone clears draining (C); one visit and exact key checks rule out E and G."
-    },
-    "review": {
-      "candidates": [
-        {
-          "id": "A",
-          "description": "With both slots ready at entry, callback 0 can RESUME, PIN and RETIRE slot 1, yet this pump can vacate slot 1 with an outstanding pin."
-        },
-        {
-          "id": "B",
-          "description": "With only slot 0 ready, callback 0 releasing the final pin of draining slot 1 can cause that retirement to disappear from all future pumps."
-        },
-        {
-          "id": "C",
-          "description": "With both slots ready, callback 0 doing only RESUME on slot 1 can still be followed by completion of slot 1 in this pump."
-        },
-        {
-          "id": "D",
-          "description": "If a callback opens a fresh generation in its just-vacated slot and retires it immediately, subsequent pumps alone can fail to complete it forever."
-        },
-        {
-          "id": "E",
-          "description": "A RESUME followed by RETIRE of an unpinned slot before entering pump can schedule two callbacks for that slot in that same pump."
-        },
-        {
-          "id": "F",
-          "description": "With both slots ready, callback 0 can RESUME and immediately RETIRE slot 1 without pinning it; the replacement retirement can be completed one pump too soon."
-        },
-        {
-          "id": "G",
-          "description": "After callback 0 reopens slot 0 and pins it, a PUT using the completed key can succeed and consume the new pin."
-        },
-        {
-          "id": "H",
-          "description": "With slot 1 alone ready, its callback can retire an active unpinned slot 0 and cause completion of slot 0 before this pump returns."
-        }
-      ],
-      "answer_ids": [
-        "A",
         "D",
         "F"
       ],
@@ -793,12 +768,6 @@
       "faulty_answers": [
         {
           "selected_ids": [
-            "D",
-            "F"
-          ]
-        },
-        {
-          "selected_ids": [
             "A",
             "B",
             "D",
@@ -807,7 +776,13 @@
         },
         {
           "selected_ids": [
-            "A",
+            "D",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
             "C",
             "D",
             "F"
@@ -815,10 +790,97 @@
         },
         {
           "selected_ids": [
-            "A",
+            "B",
             "F"
           ]
         },
+        {
+          "selected_ids": [
+            "B",
+            "D",
+            "E",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "D"
+          ]
+        },
+        {
+          "selected_ids": [
+            "B",
+            "D",
+            "F",
+            "G"
+          ]
+        }
+      ]
+    },
+    "limits": {
+      "output_bytes": 4096
+    }
+  },
+  {
+    "id": "c-review-draining-slot",
+    "version": "3.0.0",
+    "language": "C",
+    "category": "review",
+    "difficulty": "expert",
+    "kind": "review",
+    "prompt": "Review this single-threaded C11 manager. Two initially vacant slots (0,1); change takes valid indices and positive keys. OPEN uses a fresh key and requires vacancy; starts active, unpinned. Otherwise require the current key: PIN while active (up to 3), PUT releases one existing pin, RETIRE active to draining, RESUME draining to active. Preserve pins across state changes. Rejections change nothing.\n\nReady means draining without pins. pump must complete exactly the retirements ready at entry and not subsequently canceled, in index order. RESUME cancels; another RETIRE is new even with the same key. Completion vacates the slot then calls completed once with its old key. Callbacks may call change synchronously on either slot; new work waits for the next pump. No other reentry.\n\nEach case starts at the first pump. Both slots are ready unless stated otherwise. Only the callback for slot 0 makes changes, in the stated order, using current keys except where noted. Later pumps have inert callbacks.\n\nSelect every real contract violation listed. Return only {\"selected_ids\":[\"ID\"]} as JSON with distinct IDs in any order.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready, batch;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (op == RESUME) batch &= ~(1u << i);\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    batch = ready;\n    unsigned work = batch;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(work & ready & (1u << i))) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nCandidates:\nA: RESUME, PIN, RETIRE on slot 1 can result in completion with an outstanding pin.\nB: If only 0 is ready, PUT of draining slot 1's last pin can lose that retirement forever.\nC: RESUME alone on slot 1 can still let this pump complete it.\nD: OPEN then RETIRE on slot 0 can leave its new retirement lost forever.\nE: RESUME then RETIRE on slot 1 can cause a callback with key zero on the next pump.\nF: RESUME then RETIRE on slot 1 can complete the new retirement in this pump.\nG: OPEN then PIN on slot 0 can let a PUT with its old key consume the new pin.\nH: OPEN, RETIRE, RESUME, RETIRE on slot 0 can lose its last retirement forever.",
+    "design": {
+      "skills": "Reentrant cancellation and mismatched selection, eligibility and cleanup masks.",
+      "rationale": "A callback can change both readiness and ownership of batch cleanup. Two paths that produce a ready replacement have different outcomes.",
+      "risk": "D: batch still clears bit 0; H: RESUME removes it from cleanup. F/E: work and ready include bit 1 but batch no longer clears it, yielding an early completion and a phantom one. A/C lack ready; B lacks batch bit 1. G fails key check."
+    },
+    "review": {
+      "candidates": [
+        {
+          "id": "A",
+          "description": "RESUME, PIN, RETIRE on slot 1 can result in completion with an outstanding pin."
+        },
+        {
+          "id": "B",
+          "description": "If only 0 is ready, PUT of draining slot 1's last pin can lose that retirement forever."
+        },
+        {
+          "id": "C",
+          "description": "RESUME alone on slot 1 can still let this pump complete it."
+        },
+        {
+          "id": "D",
+          "description": "OPEN then RETIRE on slot 0 can leave its new retirement lost forever."
+        },
+        {
+          "id": "E",
+          "description": "RESUME then RETIRE on slot 1 can cause a callback with key zero on the next pump."
+        },
+        {
+          "id": "F",
+          "description": "RESUME then RETIRE on slot 1 can complete the new retirement in this pump."
+        },
+        {
+          "id": "G",
+          "description": "OPEN then PIN on slot 0 can let a PUT with its old key consume the new pin."
+        },
+        {
+          "id": "H",
+          "description": "OPEN, RETIRE, RESUME, RETIRE on slot 0 can lose its last retirement forever."
+        }
+      ],
+      "answer_ids": [
+        "D",
+        "E",
+        "F"
+      ],
+      "scoring": {
+        "method": "exact_set",
+        "reject_duplicates": true,
+        "reject_extra_keys": true
+      },
+      "faulty_answers": [
         {
           "selected_ids": [
             "A",
@@ -829,22 +891,50 @@
         },
         {
           "selected_ids": [
-            "A",
-            "D"
+            "B",
+            "D",
+            "E",
+            "F"
           ]
         },
         {
           "selected_ids": [
-            "A",
+            "C",
             "D",
+            "E",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "E",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "D",
+            "F"
+          ]
+        },
+        {
+          "selected_ids": [
+            "D",
+            "E"
+          ]
+        },
+        {
+          "selected_ids": [
+            "D",
+            "E",
             "F",
             "G"
           ]
         },
         {
           "selected_ids": [
-            "A",
             "D",
+            "E",
             "F",
             "H"
           ]

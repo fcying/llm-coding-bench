@@ -9,103 +9,98 @@ import (
 	"strings"
 )
 
-type Profile struct {
-	Packet bool
-	Max    int
+var limits = map[string]int{"console": 0, "meter": 3, "probe": 8}
+
+type port struct {
+	max, pending int
+	streams      [][]byte
+	base, offer  []byte
 }
 
-var profiles = map[string]Profile{
-	"console": {},
-	"meter":   {Packet: true, Max: 3},
-	"probe":   {Packet: true, Max: 8},
-}
-
-type Framer interface {
-	Push([]byte)
-	Poll() ([]byte, bool)
-	Resolve(bool)
-}
-
-type decoder struct {
-	profile Profile
-	streams [][]byte // only the last is open
-}
-
-func NewFramer(p Profile) Framer {
-	return &decoder{profile: p, streams: [][]byte{nil}}
-}
-
-func (d *decoder) Push(chunk []byte) {
-	if chunk == nil {
-		d.streams = append(d.streams, nil)
-		return
+func (p *port) Push(b []byte) {
+	if b == nil || len(p.streams) == 0 {
+		p.streams = append(p.streams, nil)
 	}
-	i := len(d.streams) - 1
-	d.streams[i] = append(d.streams[i], chunk...)
+	i := len(p.streams) - 1
+	p.streams[i] = append(p.streams[i], b...)
 }
 
-func (d *decoder) Resolve(accept bool) {
-	b := d.streams[0]
-	if accept {
-		d.streams[0] = b[int(b[2])+4:]
-	} else {
-		d.streams[0] = b[1:]
+func (p *port) Resolve(yes bool) {
+	n := 1
+	if yes {
+		n = len(p.offer) + 4
+		p.base = p.offer
 	}
+	p.streams[0] = p.streams[0][n:]
 }
 
-func (d *decoder) Poll() ([]byte, bool) {
-	for {
-		b := d.streams[0]
-		if len(b) == 0 {
-			if len(d.streams) == 1 {
-				return nil, false
-			}
-			d.streams = d.streams[1:]
+// Incomplete frames return a positive size larger than len(b).
+func (p *port) candidate(b []byte) (int, []byte) {
+	if len(b) < 3 {
+		return 3, nil
+	}
+	n := int(b[2] & 127)
+	delta := b[2] >= 128
+	if b[0] != 0xa5 || b[1] != 0x5a || n > p.max || delta && (n == 0 || len(p.base) != n) {
+		return 0, nil
+	}
+	if len(b) < n+4 {
+		return n + 4, nil
+	}
+	data := b[3 : n+3]
+	if delta {
+		data = append([]byte(nil), data...)
+		for i := range data {
+			data[i] ^= p.base[i]
+		}
+	}
+	check := b[2]
+	for _, v := range data {
+		check ^= v
+	}
+	if check != b[n+3] {
+		return n + 4, nil
+	}
+	return n + 4, data
+}
+
+func (p *port) Poll() ([]byte, bool) {
+	for len(p.streams) > 0 {
+		b := p.streams[0]
+		if p.max == 0 {
+			p.streams = nil
+			return b, len(b) > 0
+		}
+		if len(b) == 0 && len(p.streams) > 1 {
+			p.streams = p.streams[1:]
+			p.base = nil
 			continue
 		}
-		if !d.profile.Packet {
-			d.streams[0] = nil
-			return b, true
+		size, data := p.candidate(b)
+		if data != nil {
+			p.offer = data
+			return data, true
 		}
-		if len(b) >= 3 && b[0] == 0xA5 && b[1] == 0x5A && int(b[2]) <= d.profile.Max {
-			n := int(b[2])
-			if len(b) < n+4 {
-				if len(d.streams) == 1 {
-					return nil, false
-				}
-			} else {
-				sum := b[2]
-				for _, v := range b[3 : n+3] {
-					sum ^= v
-				}
-				if sum == b[n+3] {
-					return b[3 : n+3], true
-				}
-			}
-		} else if len(b) < 3 && len(d.streams) == 1 {
-			return nil, false
+		if size > len(b) && len(p.streams) == 1 {
+			break
 		}
-		d.streams[0] = b[1:]
+		p.streams[0] = b[1:]
 	}
-}
-
-type Port struct {
-	Framer
-	pending int
+	return nil, false
 }
 
 func main() {
-	ports := map[string]*Port{}
+	ports := map[string]*port{}
 	var scratch [48]byte
 	next := 0
 	s := bufio.NewScanner(os.Stdin)
 	for s.Scan() {
 		f := strings.Fields(s.Text())
 		id, op := f[0], f[1]
-		cfg := profiles[id]
+		limit := limits[id]
 		p := ports[id]
 		if p == nil {
-			p = &Port{NewFramer(cfg), 0}
+			p = &port{max: limit}
 			ports[id] = p
 		}
 		switch op {
@@ -129,7 +124,7 @@ func main() {
 		if !ok {
 			continue
 		}
-		if cfg.Packet {
+		if limit != 0 {
 			next++
 			p.pending = next
 		}

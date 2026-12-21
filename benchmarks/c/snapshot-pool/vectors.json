@@ -43,6 +43,22 @@
     {
       "input": "CLONE 2 2\nREAD 2\nFREE\nNEW 0\nCLONE 0 1\nCLONE 1 2\nCLONE 2 3\nDROP 1\nWRITE 0 2 XY\nREAD 2\nREAD 3\nFREE\n",
       "expected": "MISSING\nMISSING\n4\nOK\nOK\nOK\nOK\nOK\nOK\n000000\n000000\n0\n"
+    },
+    {
+      "input": "NEW 0\nWRITE 0 0 ABCDEF\nTWIN 0 1 0\nREAD 0\nFREE\nNEW 1\nWRITE 0 0 XXYYZZ\nFREE\nREAD 0\nTWIN 0 0 0\nFREE\nWRITE 0 0 AAAAAA\nFREE\nREAD 0\nREAD 1\n",
+      "expected": "OK\nOK\nOK\nDEFDEF\n3\nOK\nOK\n0\nXXYYZZ\nOK\n1\nOK\n0\nAAAAAA\n000000\n"
+    },
+    {
+      "input": "NEW 0\nWRITE 0 0 QWERTY\nTWIN 0 0 1\nCLONE 1 2\nWRITE 0 4 X\nWRITE 0 0 A\nFREE\nWRITE 1 2 BC\nFREE\nREAD 1\nREAD 2\nDROP 2\nWRITE 1 2 BC\nREAD 1\nREAD 0\nFREE\n",
+      "expected": "OK\nOK\nOK\nOK\nOK\nOK\n1\nFULL\n1\nQWEQWE\nQWEQWE\nOK\nOK\nQWBCWE\nAWERXY\n0\n"
+    },
+    {
+      "input": "NEW 0\nNEW 1\nTWIN 0 1 1\nFREE\nDROP 0\nNEW 2\nTWIN 3 0 1\nREAD 1\nWRITE 1 0 000QRS\nREAD 1\nWRITE 1 2 GH\nREAD 1\nFREE\nDROP 1\nFREE\n",
+      "expected": "OK\nOK\nOK\n2\nOK\nOK\nMISSING\n000000\nOK\n000QRS\nOK\n00GHRS\n0\nOK\n2\n"
+    },
+    {
+      "input": "NEW 0\nTWIN 0 0 0\nNEW 1\nCLONE 0 2\nWRITE 0 0 ABCABC\nFREE\nREAD 0\nREAD 2\nTWIN 0 1 0\nWRITE 2 3 X\nFREE\nREAD 2\nWRITE 0 0 Y\nREAD 0\nDROP 1\nWRITE 0 0 Y\nREAD 2\nREAD 0\n",
+      "expected": "OK\nOK\nOK\nOK\nFULL\n1\n000000\n000000\nOK\nOK\n0\n000X00\nFULL\n000000\nOK\nOK\n000X00\nY00000\n"
     }
   ]
 }

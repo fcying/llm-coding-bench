@@ -5,36 +5,16 @@
       "expected": ""
     },
     {
-      "input": "[]\n[[0,\"en\",\"/x\",null],[0,\"en\",\"/x\",[\"a\",\"\"]],[0,\"en\",\"/x\",[\"b\",\"B\"]],[3,\"en\",\"/x\",null],[4,\"en\",\"/x\",[\"c\",\"C\"]],[5,\"en\",\"/x\",null]]\n[[5,\"en\",\"/x\",null]]\n",
-      "expected": "[]\n[[\"error\",null],[\"load\",\"\"],[\"hit\",\"\"],[\"hit\",\"\"],[\"load\",\"C\"],[\"hit\",\"C\"]]\n[[\"error\",null]]\n"
+      "input": "[]\n[[0,\"en\",\"/x\",null],[0,\"en\",\"/x\",[\"a\",\"\"]],[0,\"en\",\"/x\",[\"b\",\"B\"]],[3,\"en\",\"/x\",null],[4,\"en\",\"/x\",[\"c\",\"C\"]],[5,\"en\",\"/x\",null]]\n[[5,\"en\",\"/x\",null]]\n[[1,\"en\",\"/help\",[\"v1\",\"Help\"]],[1,\"fr\",\"/help\",[\"v1\",\"Aide\"]],[1,\"fr\",\"/home\",[\"v1\",\"Accueil\"]],[2,\"fr\",\"/help\",null],[5,\"en\",\"/help\",null],[5,\"fr\",\"/help\",[\"v2\",\"Doc\"]],[5,\"fr\",\"/home\",[\"v1\",\"Accueil\"]],[6,\"en\",\"/help\",[\"v1\",\"Help\"]]]\n[[0,\"purge\",\"/A\",[\"v\",\"A\"]],[0,\"purge\",\"/a\",null],[1,\"purge\",\"/A\",null],[1,\"purge\",\"/A\"],[1,\"purge\",\"/A\",null]]\n",
+      "expected": "[]\n[[\"error\",null],[\"load\",\"\"],[\"hit\",\"\"],[\"hit\",\"\"],[\"load\",\"C\"],[\"hit\",\"C\"]]\n[[\"error\",null]]\n[[\"load\",\"Help\"],[\"load\",\"Aide\"],[\"load\",\"Accueil\"],[\"hit\",\"Aide\"],[\"stale\",\"Help\"],[\"load\",\"Doc\"],[\"validated\",\"Accueil\"],[\"validated\",\"Help\"]]\n[[\"load\",\"A\"],[\"error\",null],[\"hit\",\"A\"],[\"error\",null]]\n"
     },
     {
-      "input": "[[1,\"en\",\"/help\",[\"v1\",\"Help\"]],[1,\"fr\",\"/help\",[\"v1\",\"Aide\"]],[1,\"fr\",\"/home\",[\"v1\",\"Accueil\"]],[2,\"fr\",\"/help\",null],[5,\"en\",\"/help\",null],[5,\"fr\",\"/help\",[\"v2\",\"Doc\"]],[5,\"fr\",\"/home\",[\"v1\",\"Accueil\"]],[6,\"en\",\"/help\",[\"v1\",\"Help\"]]]\n",
-      "expected": "[[\"load\",\"Help\"],[\"load\",\"Aide\"],[\"load\",\"Accueil\"],[\"hit\",\"Aide\"],[\"stale\",\"Help\"],[\"load\",\"Doc\"],[\"validated\",\"Accueil\"],[\"validated\",\"Help\"]]\n"
+      "input": "[[0,\"en\",\"/a\",[\"a\",\"A\"]],[4,\"en\",\"/a\",[\"a\",\"A\"]],[7,\"en\",\"/a\",null],[8,\"en\",\"/a\",null],[10,\"en\",\"/a\",null],[11,\"en\",\"/a\",null],[15,\"en\",\"/a\",[\"a\",\"A\"]],[18,\"en\",\"/a\",[\"b\",\"B\"]],[19,\"en\",\"/a\",[\"b\",\"B\"]]]\n[[2,\"fr\",\"/a\",[\"r\",\"\"]],[6,\"fr\",\"/a\",null],[6,\"fr\",\"/a\",[\"s\",\"ok\"]],[10,\"fr\",\"/a\",null],[12,\"fr\",\"/a\",null],[13,\"fr\",\"/a\",null],[14,\"fr\",\"/a\",null],[14,\"fr\",\"/a\",[\"r\",\"\"]],[17,\"fr\",\"/a\",null]]\n[[1,\"en\",\"/a\",[\"x\",\"a\"]],[4,\"en\",\"/a\",[\"x\",\"a\"]],[8,\"en\",\"/a\",null],[8,\"en\",\"/a\",[\"x\",\"a\"]],[12,\"en\",\"/a\",[\"y\",\"a\"]],[16,\"en\",\"/a\",[\"x\",\"a\"]]]\n",
+      "expected": "[[\"load\",\"A\"],[\"validated\",\"A\"],[\"hit\",\"A\"],[\"stale\",\"A\"],[\"stale\",\"A\"],[\"error\",null],[\"validated\",\"A\"],[\"hit\",\"A\"],[\"load\",\"B\"]]\n[[\"load\",\"\"],[\"stale\",\"\"],[\"load\",\"ok\"],[\"stale\",\"ok\"],[\"stale\",\"ok\"],[\"error\",null],[\"error\",null],[\"load\",\"\"],[\"hit\",\"\"]]\n[[\"load\",\"a\"],[\"hit\",\"a\"],[\"error\",null],[\"validated\",\"a\"],[\"load\",\"a\"],[\"load\",\"a\"]]\n"
     },
     {
-      "input": "[[0,\"en\",\"/a\",[\"a\",\"A\"]],[4,\"en\",\"/a\",[\"a\",\"A\"]],[7,\"en\",\"/a\",null],[8,\"en\",\"/a\",null],[10,\"en\",\"/a\",null],[11,\"en\",\"/a\",null],[15,\"en\",\"/a\",[\"a\",\"A\"]],[18,\"en\",\"/a\",[\"b\",\"B\"]],[19,\"en\",\"/a\",[\"b\",\"B\"]]]\n",
-      "expected": "[[\"load\",\"A\"],[\"validated\",\"A\"],[\"hit\",\"A\"],[\"stale\",\"A\"],[\"stale\",\"A\"],[\"error\",null],[\"validated\",\"A\"],[\"hit\",\"A\"],[\"load\",\"B\"]]\n"
-    },
-    {
-      "input": "[[2,\"fr\",\"/a\",[\"r\",\"\"]],[6,\"fr\",\"/a\",null],[6,\"fr\",\"/a\",[\"s\",\"ok\"]],[10,\"fr\",\"/a\",null],[12,\"fr\",\"/a\",null],[13,\"fr\",\"/a\",null],[14,\"fr\",\"/a\",null],[14,\"fr\",\"/a\",[\"r\",\"\"]],[17,\"fr\",\"/a\",null]]\n",
-      "expected": "[[\"load\",\"\"],[\"stale\",\"\"],[\"load\",\"ok\"],[\"stale\",\"ok\"],[\"stale\",\"ok\"],[\"error\",null],[\"error\",null],[\"load\",\"\"],[\"hit\",\"\"]]\n"
-    },
-    {
-      "input": "[[1,\"en\",\"/a\",[\"x\",\"a\"]],[4,\"en\",\"/a\",[\"x\",\"a\"]],[8,\"en\",\"/a\",null],[8,\"en\",\"/a\",[\"x\",\"a\"]],[12,\"en\",\"/a\",[\"y\",\"a\"]],[16,\"en\",\"/a\",[\"x\",\"a\"]]]\n",
-      "expected": "[[\"load\",\"a\"],[\"hit\",\"a\"],[\"error\",null],[\"validated\",\"a\"],[\"load\",\"a\"],[\"load\",\"a\"]]\n"
-    },
-    {
-      "input": "[[0,\"en\",\"/a\",[\"v\",\"Red\"]],[0,\"fr\",\"/a\",[\"v\",\"Rouge\"]],[0,\"en\",\"/b\",[\"v\",\"Blue\"]],[1,\"purge\",\"/a\"],[1,\"en\",\"/a\",[\"w\",\"Black\"]],[1,\"fr\",\"/a\",null],[1,\"en\",\"/b\",null],[2,\"fr\",\"/a\",[\"v\",\"Rouge\"]],[3,\"en\",\"/a\",null],[5,\"fr\",\"/a\",null]]\n[[1,\"purge\",\"/a\"]]\n",
-      "expected": "[[\"load\",\"Red\"],[\"load\",\"Rouge\"],[\"load\",\"Blue\"],[\"load\",\"Black\"],[\"error\",null],[\"hit\",\"Blue\"],[\"validated\",\"Rouge\"],[\"hit\",\"Black\"],[\"hit\",\"Rouge\"]]\n[]\n"
-    },
-    {
-      "input": "[[0,\"purge\",\"/x\"],[0,\"en\",\"/x\",[\"v\",\"\"]],[0,\"en\",\"/x\",null],[0,\"purge\",\"/x\"],[0,\"en\",\"/x\",null],[1,\"en\",\"/x\",null],[1,\"en\",\"/x\",[\"v\",\"\"]],[2,\"en\",\"/x\",null],[5,\"en\",\"/x\",null],[5,\"purge\",\"/x\"],[5,\"purge\",\"/x\"],[5,\"en\",\"/x\",null],[20,\"en\",\"/x\",[\"v\",\"\"]],[20,\"en\",\"/x\",null]]\n",
-      "expected": "[[\"load\",\"\"],[\"hit\",\"\"],[\"error\",null],[\"error\",null],[\"validated\",\"\"],[\"hit\",\"\"],[\"stale\",\"\"],[\"error\",null],[\"validated\",\"\"],[\"hit\",\"\"]]\n"
-    },
-    {
-      "input": "[[0,\"purge\",\"/A\",[\"v\",\"A\"]],[0,\"purge\",\"/a\",null],[1,\"purge\",\"/A\",null],[1,\"purge\",\"/A\"],[1,\"purge\",\"/A\",null]]\n",
-      "expected": "[[\"load\",\"A\"],[\"error\",null],[\"hit\",\"A\"],[\"error\",null]]\n"
+      "input": "[[0,\"en\",\"/a\",[\"v\",\"Red\"]],[0,\"fr\",\"/a\",[\"v\",\"Rouge\"]],[0,\"en\",\"/b\",[\"v\",\"Blue\"]],[1,\"purge\",\"/a\"],[1,\"en\",\"/a\",[\"w\",\"Black\"]],[1,\"fr\",\"/a\",null],[1,\"en\",\"/b\",null],[2,\"fr\",\"/a\",[\"v\",\"Rouge\"]],[3,\"en\",\"/a\",null],[5,\"fr\",\"/a\",null]]\n[[1,\"purge\",\"/a\"]]\n[[0,\"purge\",\"/x\"],[0,\"en\",\"/x\",[\"v\",\"\"]],[0,\"en\",\"/x\",null],[0,\"purge\",\"/x\"],[0,\"en\",\"/x\",null],[1,\"en\",\"/x\",null],[1,\"en\",\"/x\",[\"v\",\"\"]],[2,\"en\",\"/x\",null],[5,\"en\",\"/x\",null],[5,\"purge\",\"/x\"],[5,\"purge\",\"/x\"],[5,\"en\",\"/x\",null],[20,\"en\",\"/x\",[\"v\",\"\"]],[20,\"en\",\"/x\",null]]\n",
+      "expected": "[[\"load\",\"Red\"],[\"load\",\"Rouge\"],[\"load\",\"Blue\"],[\"load\",\"Black\"],[\"error\",null],[\"hit\",\"Blue\"],[\"validated\",\"Rouge\"],[\"hit\",\"Black\"],[\"hit\",\"Rouge\"]]\n[]\n[[\"load\",\"\"],[\"hit\",\"\"],[\"error\",null],[\"error\",null],[\"validated\",\"\"],[\"hit\",\"\"],[\"stale\",\"\"],[\"error\",null],[\"validated\",\"\"],[\"hit\",\"\"]]\n"
     }
   ]
 }

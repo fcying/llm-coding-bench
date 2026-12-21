@@ -1,3 +1,9 @@
+# Workspace paths
+
+- For development and testing, prefer the repository's `tmp/` for scratch files and temporary directories. A new benchmark run clears it. Never clear it yourself or disturb an active run.
+- For every write, copy, move, redirect or deletion, use the full literal absolute path to the target so the security plugin can verify it. Do not use shell variables, command substitutions or globs in target paths. If a tool generates a path, read its output and use the exact path in subsequent commands, including cleanup.
+- During an agent benchmark, the stricter `answer_file` rule below applies. These guidelines do not authorize additional writes.
+
 # Agent benchmark
 
 When the user explicitly asks this agent to take the benchmark, in any language, apply these rules immediately, **before loading the skill**, and throughout the run. This includes `start` (Docker), `start -n` and `start --native` (native). Do not trigger on questions, quoted commands, development requests, ordinary tests or API runs. The rules apply to the main agent and all subagents. Pass them to every solver before it starts.

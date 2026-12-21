@@ -29,6 +29,7 @@ def _preview():
         task["metrics"] = {
             "request_attempts": 1, "request_count": 1, "api_duration_seconds": seconds + 0.5,
             "task_completion_seconds": seconds + 0.5, "first_token_seconds": [0.5], "first_content_seconds": [1.5],
+            "max_stream_idle_seconds": [tokens / 10000],
             "prompt_tokens": 500, "completion_tokens": tokens, "reasoning_tokens": 60, "total_tokens": tokens + 500,
             "reasoning_token_ratio": 60 / tokens, "reasoning_requests_observed": 1,
             "reasoning_seconds_observed": 1.0, "reasoning_seconds": 1.0,

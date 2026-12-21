@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -10,110 +9,127 @@ import (
 
 type fetch struct {
 	id, key string
-	ctx     context.Context
-	cancel  context.CancelFunc
-	waiting map[string]chan string
+	count   int
+}
+type sub struct {
+	job    *fetch
+	parent *sub
+	moved  bool
+	box    chan string
 }
 
-type subscription struct {
-	job   *fetch
-	box   chan string
-	moved bool
-}
+var current = map[string]*fetch{}
+var jobs = map[string]*fetch{}
+var subs = map[string]*sub{}
 
-type service struct {
-	current map[string]*fetch
-	jobs    map[string]*fetch
-	subs    map[string]subscription
-}
-
-func (s *service) stop(j *fetch) {
-	j.cancel()
-	if s.current[j.key] == j {
-		delete(s.current, j.key)
+func (j *fetch) drop() {
+	j.count--
+	if j.count == 0 && current[j.key] == j {
+		delete(current, j.key)
 	}
 }
 
-func (s *service) handle(f []string) string {
+func (s *sub) end() {
+	s.job.drop()
+	s.job = nil
+	close(s.box)
+}
+
+func sweep() {
+	for _, s := range subs {
+		if s.job == nil {
+			continue
+		}
+		for p := s.parent; p != nil; p = p.parent {
+			if p.job == nil {
+				s.end()
+				break
+			}
+		}
+	}
+}
+
+func handle(f []string) string {
 	id := f[1]
-	sub, known := s.subs[id]
+	s, j := subs[id], jobs[id]
 	switch f[0] {
 	case "SUB":
-		if known {
+		if s != nil {
 			return "DUP"
 		}
-		key := f[2]
-		j := s.current[key]
+		var p *sub
+		if len(f) == 4 {
+			p = subs[f[3]]
+			if p == nil || p.job == nil {
+				return "MISS"
+			}
+		}
+		k := f[2]
+		j = current[k]
 		status := "JOIN "
 		if j == nil {
-			ctx, cancel := context.WithCancel(context.Background())
-			j = &fetch{id, key, ctx, cancel, make(map[string]chan string)}
-			s.current[key], s.jobs[id] = j, j
+			j = &fetch{id: id, key: k}
+			current[k], jobs[id] = j, j
 			status = "START "
 		}
-		box := make(chan string, 1)
-		j.waiting[id] = box
-		s.subs[id] = subscription{job: j, box: box}
+		j.count++
+		subs[id] = &sub{job: j, parent: p, box: make(chan string, 1)}
 		return status + j.id
 	case "FORGET":
-		if s.current[id] == nil {
+		if current[id] == nil {
 			return "MISS"
 		}
-		delete(s.current, id)
+		delete(current, id)
 		return "DETACHED"
 	case "CANCEL":
-		if !known || sub.job.waiting[id] == nil {
+		if s == nil || s.job == nil {
 			return "MISS"
 		}
-		delete(sub.job.waiting, id)
-		close(sub.box)
-		if len(sub.job.waiting) == 0 {
-			s.stop(sub.job)
-		}
+		s.end()
+		sweep()
 		return "CANCELED"
-	case "FINISH", "RETRY":
-		j := s.jobs[id]
-		if j == nil || j.ctx.Err() != nil {
+	case "RETRY", "FINISH":
+		if j == nil || j.count == 0 {
 			return "STALE"
 		}
-		target := s.current[j.key]
-		for name, box := range j.waiting {
-			delete(j.waiting, name)
-			w := s.subs[name]
-			if f[0] == "RETRY" && target != nil && target != j && !w.moved {
-				w.job, w.moved = target, true
-				s.subs[name] = w
-				target.waiting[name] = box
+		to := current[j.key]
+		for _, w := range subs {
+			if w.job != j {
 				continue
 			}
 			if f[0] == "RETRY" {
-				box <- "ERROR"
+				if to != nil && to != j && !w.moved {
+					j.drop()
+					to.count++
+					w.job, w.moved = to, true
+					continue
+				}
+				w.box <- "ERROR"
 			} else {
-				box <- f[2]
+				w.box <- f[2]
 			}
-			close(box)
+			w.end()
 		}
-		s.stop(j)
+		sweep()
 		return "SENT"
 	case "READ":
-		if !known {
+		if s == nil {
 			return "UNKNOWN"
 		}
 		select {
-		case value, ok := <-sub.box:
+		case v, ok := <-s.box:
 			if !ok {
 				return "CLOSED"
 			}
-			return value
+			return v
 		default:
 			return "WAIT"
 		}
 	default: // CHECK
-		j := s.jobs[id]
 		if j == nil {
 			return "UNKNOWN"
 		}
-		if j.ctx.Err() != nil {
+		if j.count == 0 {
 			return "STOPPED"
 		}
 		return "RUNNING"
@@ -121,9 +137,8 @@ func (s *service) handle(f []string) string {
 }
 
 func main() {
-	s := service{make(map[string]*fetch), make(map[string]*fetch), make(map[string]subscription)}
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
-		fmt.Println(s.handle(strings.Fields(in.Text())))
+		fmt.Println(handle(strings.Fields(in.Text())))
 	}
 }

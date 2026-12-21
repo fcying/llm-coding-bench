@@ -5,24 +5,12 @@
       "expected": ""
     },
     {
-      "input": "[]\n[[\"poll\",0,true],[\"cancel\",\"x\"],[\"add\",\"z\",3],[\"add\",\"a\",3],[\"poll\",2,false],[\"poll\",3,true],[\"poll\",3,true],[\"poll\",3,true]]\n",
-      "expected": "[]\n[null,null,[\"z\",1],[\"a\",1],null]\n"
+      "input": "[]\n[[\"poll\",0,true],[\"cancel\",\"x\"],[\"add\",\"z\",3],[\"add\",\"a\",3],[\"poll\",2,false],[\"poll\",3,true],[\"poll\",3,true],[\"poll\",3,true]]\n[[\"add\",\"x\",1],[\"add\",\"x\",8],[\"add\",\"y\",4],[\"poll\",4,true],[\"poll\",7,true],[\"poll\",8,true]]\n[[\"add\",\"a\",0],[\"cancel\",\"a\"],[\"add\",\"b\",0],[\"add\",\"a\",0],[\"poll\",0,true],[\"cancel\",\"a\"],[\"poll\",0,true]]\n[[\"add\",\"a\",998],[\"add\",\"b\",998],[\"add\",\"a\",998],[\"poll\",998,false],[\"poll\",999,true],[\"cancel\",\"b\"],[\"poll\",1000,true]]\n",
+      "expected": "[]\n[null,null,[\"z\",1],[\"a\",1],null]\n[[\"y\",1],null,[\"x\",1]]\n[[\"b\",1],null]\n[[\"b\",1],[\"a\",1],null]\n"
     },
     {
-      "input": "[[\"add\",\"x\",1],[\"add\",\"x\",8],[\"add\",\"y\",4],[\"poll\",4,true],[\"poll\",7,true],[\"poll\",8,true]]\n[[\"add\",\"a\",0],[\"cancel\",\"a\"],[\"add\",\"b\",0],[\"add\",\"a\",0],[\"poll\",0,true],[\"cancel\",\"a\"],[\"poll\",0,true]]\n",
-      "expected": "[[\"y\",1],null,[\"x\",1]]\n[[\"b\",1],null]\n"
-    },
-    {
-      "input": "[[\"add\",\"x\",2],[\"add\",\"z\",12],[\"poll\",10,false],[\"poll\",11,true],[\"add\",\"a\",12],[\"poll\",12,false],[\"poll\",12,false],[\"poll\",12,true],[\"poll\",14,true],[\"poll\",15,true]]\n[[\"add\",\"x\",0],[\"poll\",0,false],[\"add\",\"x\",2],[\"poll\",2,true],[\"poll\",2,true]]\n",
-      "expected": "[[\"x\",1],null,[\"z\",1],[\"x\",2],[\"a\",1],[\"z\",2],null]\n[[\"x\",1],[\"x\",1],null]\n"
-    },
-    {
-      "input": "[[\"add\",\"a\",998],[\"add\",\"b\",998],[\"add\",\"a\",998],[\"poll\",998,false],[\"poll\",999,true],[\"cancel\",\"b\"],[\"poll\",1000,true]]\n",
-      "expected": "[[\"b\",1],[\"a\",1],null]\n"
-    },
-    {
-      "input": "[[\"add\",\"a\",5],[\"add\",\"b\",1],[\"poll\",5,true],[\"poll\",5,true]]\n",
-      "expected": "[[\"b\",1],[\"a\",1]]\n"
+      "input": "[[\"add\",\"x\",2],[\"add\",\"z\",12],[\"poll\",10,false],[\"poll\",11,true],[\"add\",\"a\",12],[\"poll\",12,false],[\"poll\",12,false],[\"poll\",12,true],[\"poll\",14,true],[\"poll\",15,true]]\n[[\"add\",\"x\",0],[\"poll\",0,false],[\"add\",\"x\",2],[\"poll\",2,true],[\"poll\",2,true]]\n[[\"add\",\"a\",5],[\"add\",\"b\",1],[\"poll\",5,true],[\"poll\",5,true]]\n",
+      "expected": "[[\"x\",1],null,[\"z\",1],[\"x\",2],[\"a\",1],[\"z\",2],null]\n[[\"x\",1],[\"x\",1],null]\n[[\"b\",1],[\"a\",1]]\n"
     }
   ]
 }

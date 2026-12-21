@@ -128,6 +128,40 @@ class ToolDatasetTests(unittest.TestCase):
                         result, _ = replay(task, [batch for batch in incomplete if batch], tool["finish"])
                         self.assertIn(result["reason"], {"unexpected_tool_call", "invalid_tool_sequence"})
 
+    def test_dependent_calls_cannot_consume_sibling_results(self):
+        for task in TASKS:
+            tool = task["tool"]
+            rounds = tool["reference_transcript"]
+            for step in tool["fixtures"]:
+                for dependency in step["requires"]:
+                    with self.subTest(task=task["id"], step=step["id"], dependency=dependency):
+                        moved = []
+                        for batch in rounds:
+                            group = [key for key in batch if key != step["id"]]
+                            if dependency in group:
+                                group.append(step["id"])
+                            if group:
+                                moved.append(group)
+                        result, _ = replay(task, moved, tool["finish"])
+                        self.assertIn(result["reason"], {"unexpected_tool_call", "invalid_tool_sequence"})
+
+    def test_required_parallel_groups_cannot_be_split(self):
+        for task in TASKS:
+            tool = task["tool"]
+            rounds = tool["reference_transcript"]
+            for step in tool["fixtures"]:
+                if "parallel" not in step:
+                    continue
+                with self.subTest(task=task["id"], step=step["id"]):
+                    split = []
+                    for batch in rounds:
+                        if step["id"] in batch:
+                            split.append([step["id"]])
+                            batch = [key for key in batch if key != step["id"]]
+                        split.append(batch)
+                    result, _ = replay(task, split, tool["finish"])
+                    self.assertEqual(result["reason"], "invalid_tool_sequence")
+
     def test_faulty_paths_and_inconsistent_or_premature_answers(self):
         for task in TASKS:
             with self.subTest(task=task["id"]):

@@ -35,12 +35,9 @@ static void done(unsigned n) {
 int main(void) {
     char cmd[5], image[7];
     unsigned n;
-    for (;;) {
-        int read = scanf("%4s%u", cmd, &n);
-        if (read != 2) break;
+    while (scanf("%4s%u", cmd, &n) == 2) {
         if (!strcmp(cmd, "DMA")) {
-            read = scanf("%6s", image);
-            if (read != 1) return 1;
+            if (scanf("%6s", image) != 1) return 1;
             snapshot(n, image);
         } else if (!strcmp(cmd, "COPY")) copy(n);
         else done(n);

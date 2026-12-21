@@ -31,6 +31,10 @@ func main() {
 			if len(live[key]) != 0 {
 				live[key][0] = f[2]
 			}
+		case "COPY":
+			if src := live[f[2]]; len(src) > 0 {
+				live[key] = append([]string(nil), src...)
+			}
 		case "DROP":
 			delete(live, key)
 		case "SAVE":

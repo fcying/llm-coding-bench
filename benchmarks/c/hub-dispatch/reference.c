@@ -4,8 +4,8 @@
 typedef struct { unsigned pins, pending, mask; } Hub;
 #define LEVEL 0x8100u
 #define BOOT_MASK 0x0020u
-static const struct { unsigned bit; char name; } routes[] = {
-    {0x0004u, 'T'}, {0x8000u, 'P'}, {0x0020u, 'A'},
+static const struct { unsigned bits; char name; } routes[] = {
+    {0x0006u, 'T'}, {0x8000u, 'P'}, {0x0022u, 'A'},
     {0x0100u, 'F'}, {0x0001u, 'M'}
 };
 
@@ -22,13 +22,15 @@ static void report(const Hub *h) {
     printf("%04X %04X\n", h->pending, visible(h));
 }
 
-typedef struct { unsigned pins, mask; char result; } Step;
+typedef struct { unsigned clear, pins, mask; char result; } Step;
 static Step script[128];
 static unsigned head, tail;
 
-static int invoke(Hub *h) {
+static int invoke(Hub *h, unsigned *cancel) {
     if (head == tail) return 1;
     Step s = script[head++];
+    *cancel = s.clear;
+    ack(h, s.clear);
     drive(h, s.pins);
     h->mask = s.mask;
     return s.result == 'Y';
@@ -42,17 +44,19 @@ static void poll_hub(Hub *h, unsigned budget) {
     int attempted = 0;
     for (size_t step = 0; step < count && budget; ++step) {
         size_t i = (start + step) % count;
-        unsigned bit = routes[i].bit;
-        if (!(snapshot & visible(h) & bit)) continue;
+        unsigned bits = routes[i].bits & snapshot & visible(h);
+        if (!bits) continue;
         attempted = 1;
-        ack(h, bit);
         putchar(routes[i].name);
-        int delivered = invoke(h);
+        ack(h, bits);
+        unsigned cancel = 0;
+        int delivered = invoke(h, &cancel);
+        snapshot &= ~(bits | cancel);
         if (delivered) {
             cursor = (i + 1) % count;
             --budget;
         } else {
-            h->pending |= bit;
+            h->pending |= bits & ~cancel;
             putchar('!');
         }
     }
@@ -71,8 +75,8 @@ int main(void) {
         if (!strcmp(cmd, "READ")) report(&h);
         else if (!strcmp(cmd, "HOOK")) {
             Step *s = &script[tail++];
-            read = scanf("%x%x %c", &s->pins, &s->mask, &s->result);
-            if (read != 3) return 1;
+            read = scanf("%x%x%x %c", &s->clear, &s->pins, &s->mask, &s->result);
+            if (read != 4) return 1;
         } else {
             read = scanf("%x", &v);
             if (read != 1) return 1;

@@ -3,46 +3,43 @@ import sys
 
 
 def replay(commands):
-    closed = set()
-    leases = {}
-    waiting = {}
+    leases, queue, closed = {}, {}, set()
     events = []
     token = 0
     clock = -1
 
     def dispatch(t):
         nonlocal token
-        available = set("abc") - closed
-        for bundle in leases:
-            available.difference_update(bundle)
-        for client, (choices, ttl, _) in list(waiting.items()):
-            for bundle in choices:
-                if available.issuperset(bundle):
-                    token += 1
-                    leases[bundle] = (client, token, t + ttl)
-                    del waiting[client]
-                    events.append([t, "grant", client, bundle, token])
-                    available.difference_update(bundle)
-                    break
+        blocked = closed.union(*leases)
+        plans = [()]
+        chosen = []
+        for client, (choices, _, _) in queue.items():
+            # Prefixes stay in preference order. At most three grants fit.
+            extended = [plan + (b,) for plan in plans for b in choices
+                        if blocked.isdisjoint(b) and set(b).isdisjoint("".join(plan))]
+            if extended:
+                plans = extended
+                chosen.append(client)
             else:
-                # A blocked request protects one open bundle for this pass only.
-                for bundle in choices:
-                    if closed.isdisjoint(bundle):
-                        available.difference_update(bundle)
-                        break
+                blocked.update(next((b for b in choices if closed.isdisjoint(b)), ""))
+        for client, bundle in zip(chosen, plans[0]):
+            _, ttl, _ = queue.pop(client)
+            token += 1
+            leases[bundle] = client, token, t + ttl
+            events.append([t, "grant", client, bundle, token])
 
-    for now, op, *args in commands:
-        while clock < now:
+    for t, op, *args in commands:
+        while clock < t:
             clock += 1
-            for bundle in sorted(leases):
-                client, ticket, end = leases[bundle]
+            for b in sorted(leases):
+                name, ticket, end = leases[b]
                 if end == clock:
-                    del leases[bundle]
-                    events.append([clock, "expire", client, bundle, ticket])
-            for client, (_, _, deadline) in list(waiting.items()):
+                    del leases[b]
+                    events.append([clock, "expire", name, b, ticket])
+            for name, (_, _, deadline) in list(queue.items()):
                 if deadline == clock:
-                    del waiting[client]
-                    events.append([clock, "timeout", client])
+                    del queue[name]
+                    events.append([clock, "timeout", name])
             dispatch(clock)
 
         if op == "drain":
@@ -50,20 +47,20 @@ def replay(commands):
         elif op == "open":
             closed.discard(args[0])
         elif op != "tick":
-            client = args[0]
-            bundle = next((b for b, lease in leases.items() if lease[0] == client), None)
-            if op == "want" and client not in waiting and bundle is None:
-                _, choices, ttl, wait = args
-                waiting[client] = (choices, ttl, now + wait)
-            elif op == "release" and bundle is not None and leases[bundle][1] == args[1]:
-                del leases[bundle]
-                events.append([now, "release", client, bundle, args[1]])
-            elif op == "cancel" and client in waiting:
-                del waiting[client]
-                events.append([now, "cancel", client])
+            name, *params = args
+            b = next((b for b in leases if leases[b][0] == name), None)
+            if op == "want" and name not in queue and b is None:
+                choices, ttl, wait = params
+                queue[name] = choices, ttl, t + wait
+            elif op == "cancel" and name in queue:
+                del queue[name]
+                events.append([t, op, name])
+            elif op == "release" and b and leases[b][1] == params[0]:
+                del leases[b]
+                events.append([t, op, name, b, params[0]])
             else:
-                events.append([now, "reject", client])
-        dispatch(now)
+                events.append([t, "reject", name])
+        dispatch(t)
     return events
 
 

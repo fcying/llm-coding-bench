@@ -1,4 +1,5 @@
 import contextlib
+import io
 import json
 import socket
 import threading
@@ -281,6 +282,163 @@ class ChatClientTests(unittest.TestCase):
             self.assertEqual(_resolve("example.test", 80, time.monotonic() + 1), [])
         self.assertEqual(event.wait.call_count, 2)
 
+    def test_stalled_headers_and_empty_stream_retry_before_data_only(self):
+        calls = []
+        release = threading.Event()
+
+        def respond(handler, body):
+            calls.append(body)
+            attempt = len(calls)
+            if attempt == 1:
+                release.wait(2)
+            elif attempt == 2:
+                handler.send_response(200)
+                handler.end_headers()
+                release.wait(2)
+            else:
+                reply(handler, 200, b'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+                      b'data: [DONE]\n\n', "text/event-stream")
+
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 0.15),
+              contextlib.redirect_stderr(io.StringIO()) as log):
+            try:
+                result = request_chat(url, "", {"stream": True}, 3)
+            finally:
+                release.set()
+        self.assertEqual(result["attempts"], 3)
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "ok")
+        self.assertEqual([item["http_status"] for item in result["failed_attempts"]], [None, 200])
+        self.assertIn("API retry 1/2: response_timeout", log.getvalue())
+        self.assertIn("API retry 2/2: response_timeout", log.getvalue())
+        self.assertGreaterEqual(result["first_token_seconds"], 0.29)
+
+    def test_peak_idle_counts_heartbeats_not_wait_for_first_read(self):
+        response = Mock()
+        response.read1.side_effect = [b": start\n\n", b": ping\n\n", b": ping\n\n", b"data: [DONE]\n\n"]
+        progress = {"last_data_seconds": None, "max_stream_idle_seconds": None}
+        with patch("llm_coding_bench.api.time.monotonic", side_effect=[110, 112, 117, 118]):
+            _read_response(response, 100, 1, True, progress)
+        self.assertEqual(progress["max_stream_idle_seconds"], 5)
+
+    def test_single_read_stream_has_no_measurable_idle(self):
+        response = Mock()
+        response.read1.return_value = b": ping\n\ndata: [DONE]\n\n"
+        progress = {"last_data_seconds": None, "max_stream_idle_seconds": None}
+        _read_response(response, 0, 1, True, progress)
+        self.assertIsNone(progress["max_stream_idle_seconds"])
+
+    def test_retry_does_not_mix_stream_gaps_across_attempts(self):
+        def respond(handler, body):
+            reply(handler, 200, b"", "text/event-stream")
+
+        chunks = [b": start\n\n", b": ping\n\n", TimeoutError(), b"data: [DONE]\n\n"]
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 1),
+              patch("http.client.HTTPResponse.read1", side_effect=chunks)):
+            result = request_chat(url, "", {"stream": True}, 3)
+        self.assertIsNone(result["max_stream_idle_seconds"])
+        self.assertIsNotNone(result["failed_attempts"][0]["max_stream_idle_seconds"])
+
+    def test_idle_after_heartbeat_then_reasoning_recovers_without_reusing_partial_data(self):
+        calls = []
+        release = threading.Event()
+        heartbeat = b": ping\n\n"
+        reasoning = b'data: {"choices":[{"index":0,"delta":{"reasoning":"secret"}}]}\n\n'
+        answer = b'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+
+        def respond(handler, body):
+            calls.append(body)
+            attempt = len(calls)
+            if attempt == 3:
+                reply(handler, 200, answer, "text/event-stream")
+                return
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write((heartbeat, reasoning)[attempt - 1])
+            handler.wfile.flush()
+            release.wait(2)
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 0.15):
+            try:
+                result = request_chat(url, "secret", {"stream": True}, 3)
+            finally:
+                release.set()
+        self.assertEqual(calls, [calls[0]] * 3)
+        self.assertEqual(result["attempts"], 3)
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "ok")
+        self.assertNotIn("secret", json.dumps(result))
+        for failure, data in zip(result["failed_attempts"], (heartbeat, reasoning), strict=True):
+            self.assertEqual(failure["reason"], "stream_idle_timeout")
+            self.assertEqual(failure["bytes_received"], len(data))
+            self.assertEqual(failure["first_token_seconds"] is not None, data == reasoning)
+            self.assertIsNone(failure["first_content_seconds"])
+            self.assertGreater(failure["elapsed_seconds"], failure["last_data_seconds"])
+
+    def test_idle_does_not_replay_answers_tools_finished_or_incomplete_events(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            reply(handler, 200, b"", "text/event-stream")
+
+        reasoning = b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"think"}}]}\n\n'
+        events = [
+            b'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n: ping\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"refusal":"no"}}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call"}]}}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"function_call":{"arguments":"{"}}}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n',
+            b'data: {"choices":[{"index":0,"delta":{"tool_calls":',
+        ]
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 1):
+            for event in events:
+                calls.clear()
+                with self.subTest(event=event), patch("http.client.HTTPResponse.read1",
+                                                       side_effect=[reasoning, event, TimeoutError()]):
+                    with self.assertRaises(APIError) as caught:
+                        request_chat(url, "", {"stream": True}, 3)
+                    self.assertEqual(caught.exception.reason, "stream_idle_timeout")
+                    self.assertEqual(len(calls), 1)
+
+    def test_reasoning_stalls_share_the_retry_limit(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            reply(handler, 200, b"", "text/event-stream")
+
+        reasoning = b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"think"}}]}\n\n'
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 1),
+              patch("http.client.HTTPResponse.read1", side_effect=[reasoning, TimeoutError()] * 3)):
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 3)
+        self.assertEqual(caught.exception.reason, "stream_idle_timeout")
+        self.assertEqual(caught.exception.attempts, 3)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([item["attempt"] for item in caught.exception.failed_attempts], [1, 2, 3])
+
+    def test_continuous_stream_obeys_total_deadline_without_replay(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            handler.send_response(200)
+            handler.end_headers()
+            try:
+                for _ in range(60):
+                    handler.wfile.write(b": ping\n\n")
+                    handler.wfile.flush()
+                    time.sleep(0.01)
+            except OSError:
+                pass  # The client closes the socket at its deadline.
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.STREAM_IDLE_TIMEOUT", 0.15):
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 0.3)
+        self.assertEqual(caught.exception.reason, "total_timeout")
+        self.assertEqual(len(calls), 1)
+        self.assertGreater(caught.exception.failed_attempts[0]["bytes_received"], len(b": ping\n\n"))
+
     def test_stalled_stream_obeys_total_timeout(self):
         calls = []
 
@@ -437,6 +595,70 @@ class ChatClientTests(unittest.TestCase):
                 self.assertEqual(caught.exception.attempts, 1)
                 self.assertEqual(len(calls), 1)
                 self.assertNotIn("secret-key", str(caught.exception))
+
+    def test_transient_http_errors_retry_the_same_chat_turn(self):
+        requests = []
+        statuses = iter([502, 503, 200])
+
+        def respond(handler, body):
+            requests.append(json.loads(body))
+            status = next(statuses)
+            if status != 200:
+                reply(handler, status, b'upstream error')
+                return
+            reply(handler, 200, b'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+                  b'data: [DONE]\n\n', "text/event-stream")
+
+        payload = {"stream": True, "messages": [{"role": "tool", "tool_call_id": "x", "content": "done"}]}
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep") as sleep,
+              contextlib.redirect_stderr(io.StringIO()) as log):
+            result = request_chat(url, "", payload, 10)
+        self.assertIn("API retry 1/2: HTTP 502", log.getvalue())
+        self.assertIn("API retry 2/2: HTTP 503", log.getvalue())
+        self.assertEqual([item["http_status"] for item in result["failed_attempts"]], [502, 503])
+        self.assertEqual(requests, [payload] * 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+        self.assertEqual(result["attempts"], 3)
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "ok")
+
+    def test_retry_after_respects_remaining_request_budget(self):
+        delays = iter(["4", "Thu, 01 Jan 1970 00:01:45 GMT", "0", "60"])
+
+        def respond(handler, body):
+            handler.send_response(429)
+            handler.send_header("Retry-After", next(delays))
+            handler.end_headers()
+
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep") as sleep,
+              patch("llm_coding_bench.api.time.time", return_value=100)):
+            with self.assertRaises(APIError) as exhausted:
+                request_chat(url, "", {}, 20)
+            self.assertEqual(exhausted.exception.attempts, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [4, 5])
+            sleep.reset_mock()
+            with self.assertRaises(APIError) as too_long:
+                request_chat(url, "", {}, 2)
+            self.assertEqual(too_long.exception.attempts, 1)
+            self.assertEqual(too_long.exception.reason, "http_error")
+            sleep.assert_not_called()
+
+    def test_http_retries_stop_at_budget_and_skip_permanent_errors(self):
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            reply(handler, status, b'secret')
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep"):
+            for status, retries, expected in ((408, 1, 2), (500, 2, 3), (504, 1, 2), (503, 0, 1),
+                                              (401, 2, 1), (403, 2, 1), (501, 2, 1)):
+                with self.subTest(status=status, retries=retries):
+                    calls.clear()
+                    with self.assertRaises(APIError) as caught:
+                        request_chat(url, "secret", {}, 10, retries=retries)
+                    self.assertEqual(len(calls), expected)
+                    self.assertEqual(caught.exception.attempts, expected)
+                    self.assertNotIn("secret", str(caught.exception))
 
     def test_connection_failure_is_retried(self):
         from llm_coding_bench.api import _connect_resolved

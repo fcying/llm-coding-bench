@@ -6,7 +6,7 @@
     },
     {
       "input": "CANCEL x\nEND 999 3\nADD a x 100\nADD b x 5\nADD c z 8\nADD d y 4\nADD e x 6\nADD f x 3\nADD g x 1\nEND 1 1\nEND 2 1\nEND 3 3\nEND 3 2\nEND 4 1\nEND 5 1\nADD b y 2\n",
-      "expected": "MISS\nSTALE\nADD S1:a\nADD\nADD S2:c\nADD\nADD\nADD\nADD\nEND OKa S3:bef\nEND OKc S4:d\nEND OKb OKe OKf S5:g\nSTALE\nEND OKd\nEND OKg\nDUP\n"
+      "expected": "MISS\nSTALE\nADD S1:a\nADD\nADD S2:c\nADD\nADD\nADD\nADD\nEND OKa S3:bef\nEND OKc S4:d\nEND OKb OKe OKf S5:g\nSTALE\nEND OKd\nEND OKg\nADD S6:b\n"
     },
     {
       "input": "ADD z x 1\nADD a x 2\nCANCEL z\nCANCEL z\nADD c y 8\nADD d z 10\nEND 2 1\nTICK 1\nEND 1 0\nTICK 1\nEND 4 1\nEND 3 1\n",
@@ -26,7 +26,7 @@
     },
     {
       "input": "ADD a x 4\nADD b x 9\nADD c y 8\nEND 2 0\nEND 1 0\nTICK 5\nCANCEL b\nEND 3 1\nEND 4 0\nADD a x 9\n",
-      "expected": "ADD S1:a\nADD\nADD S2:c\nEND Rc\nEND Ra\nTICK Xa S3:b S4:c\nCANCEL\nEND Db\nEND Fc\nDUP\n"
+      "expected": "ADD S1:a\nADD\nADD S2:c\nEND Rc\nEND Ra\nTICK Xa S3:b S4:c\nCANCEL\nEND Db\nEND Fc\nADD S5:a\n"
     },
     {
       "input": "ADD p a 4\nADD q b 8\nADD r c 6\nADD s c 10\nADD t c 3\nADD u c 7\nCANCEL u\nEND 2 1\nTICK 3\nEND 3 1\nADD v c 7\nEND 1 1\nTICK 2\nCANCEL s\nEND 4 1\nTICK 2\nEND 5 1\n",
@@ -39,6 +39,14 @@
     {
       "input": "ADD a x 9\nADD b x 9\nEND 1 0\nCANCEL a\n",
       "expected": "ADD S1:a\nADD\nEND Ra\nCANCEL S2:b\n"
+    },
+    {
+      "input": "ADD a x 5\nADD b x 5\nADD a y 1\nCANCEL a\nADD a y 10\nADD c y 10\nTICK 1\nEND 1 1\nCANCEL a\nADD a z 10\nEND 2 0\nEND 3 1\nEND 4 1\nEND 5 0\nTICK 2\nEND 6 1\n",
+      "expected": "ADD S1:a\nADD\nDUP\nCANCEL\nADD S2:a\nADD\nTICK\nEND Da S3:b\nCANCEL\nADD\nEND Da S4:c\nEND OKb S5:a\nEND OKc\nEND Ra\nTICK S6:a\nEND OKa\n"
+    },
+    {
+      "input": "ADD z x 5\nADD a x 1\nADD b x 8\nADD c x 8\nEND 1 1\nTICK 1\nADD a x 8\nEND 2 2\nADD c x 10\nEND 2 3\nTICK 2\nEND 3 0\nTICK 2\nEND 4 1\n",
+      "expected": "ADD S1:z\nADD\nADD\nADD\nEND OKz S2:abc\nTICK Xa\nADD\nEND Da OKb Rc\nDUP\nSTALE\nTICK S3:ca\nEND Fc Ra\nTICK S4:a\nEND OKa\n"
     }
   ]
 }

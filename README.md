@@ -1,6 +1,6 @@
 # llm-coding-bench
 
-Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 6.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash.
+Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 7.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. The v7 suite keeps the four smoke task IDs and the v6 category and difficulty counts, but changes individual contracts and tests. Do not combine v6 and v7 scores.
 
 ## Quick start
 
@@ -54,13 +54,21 @@ Choose at most one of `--smoke`, `--language` and `--task`. Use `go`, `c`, `pyth
 
 Each Docker build uses a temporary Buildx configuration under `tmp/` instead of `~/.docker/buildx`. Docker credentials and connection settings are unchanged.
 
-Set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
+`--smoke` defaults to `--reasoning none` for both Docker and native runs, ignoring `BENCH_REASONING`. To test reasoning or use a model that rejects `none`, specify a supported level, e.g. `python run.py --smoke --reasoning high`.
+
+For other runs, set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
 
 Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
 
-The first `API Error` stops the run and marks all remaining tasks as skipped. Connection retries within a request still apply.
+Chat requests retry connection failures and HTTP 408, 429, 500, 502, 503 and 504. HTTP retries wait 1 then 2 seconds unless the server specifies `Retry-After`. All attempts, including `stream_options` fallback, share `BENCH_TIMEOUT` and a limit of three attempts per request. A retry repeats only the current turn, not completed tool calls. If the request still fails, the run stops at the first `API Error` and marks the remaining tasks as skipped.
+
+Streaming requests allow 120 seconds of read inactivity. A stalled read can trigger a retry before any response body arrives (`response_timeout`) or after only heartbeats, role metadata or reasoning (`stream_idle_timeout`). Once answer text, a refusal, a tool call fragment or a finish signal arrives, the client does not replay the turn. An incomplete SSE event also blocks replay. The overall deadline (`total_timeout`) still applies across attempts. The server may continue processing and billing an abandoned request.
+
+Retries are logged on stderr. JSON `requests[].failed_attempts` records HTTP status when available, body bytes read, and elapsed times in seconds from the start of that request, including prior retries. Failed attempts do not store partial response text. Markdown shows the last failure under **Unresolved Tasks**.
 
 **Performance** shows how many requests contributed to timing measurements and how many tasks contributed to throughput averages. Observed reasoning time sums only measurable spans. JSON records a value for `reasoning_seconds` only when timing covers every request. In **Tasks**, tokens are completion tokens and reasoning share is the fraction reported as reasoning by the server.
+
+**Stream idle** summarizes one peak per completed streaming request: the longest gap between consecutive nonempty body reads at the client, including heartbeats. JSON stores `max_stream_idle_seconds` per response. The report shows the mean, nearest-rank P95 and maximum of these peaks. Initial waits, retry delays and time after the last read are excluded. Single-read streams have no measurable gap. Failed attempts keep their own measurements for diagnostics only.
 
 ## Preview or regenerate Markdown
 

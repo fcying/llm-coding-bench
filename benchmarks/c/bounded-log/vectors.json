@@ -17,16 +17,8 @@
       "expected": "CUT:7:1:[A]\nCUT:4:1:[A]\nCUT:11:3:[\\\\\\\"\\x80]\nCUT:128:2:[\\xFF\\xFF]\n"
     },
     {
-      "input": "9:f\n1:g0\n0:112233F\n3:4142434x\n5:41 2\n3:0x\n9:4242\n",
-      "expected": "ERROR\nERROR\nERROR\nERROR\nERROR\nERROR\nOK:2:2:[BB]\n"
-    },
-    {
-      "input": "3:41  42\n",
-      "expected": "ERROR\n"
-    },
-    {
-      "input": "9: 41 \n9:41  \n",
-      "expected": "ERROR\nERROR\n"
+      "input": "9:f\n1:g0\n0:112233F\n3:4142434x\n5:41 2\n3:0x\n9:4242\n3:41  42\n9: 41 \n9:41  \n",
+      "expected": "ERROR\nERROR\nERROR\nERROR\nERROR\nERROR\nOK:2:2:[BB]\nERROR\nERROR\nERROR\n"
     }
   ]
 }

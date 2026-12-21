@@ -6,13 +6,8 @@ IDLE = {"first": 5, "next": 3}
 
 
 def budget(layers, key, local, phase):
-    for layer in (local, layers.get(key, {}), layers.get("*", {})):
-        if phase in layer:
-            value = layer[phase]
-            if value is None:
-                return IDLE[phase]
-            return value
-    return IDLE[phase]
+    value = (layers.get("*", {}) | layers.get(key, {}) | local).get(phase)
+    return IDLE[phase] if value is None else value
 
 
 def unpack(frame):
@@ -20,49 +15,55 @@ def unpack(frame):
         return "error", frame["error"]
     if frame.get("done"):
         return "done", None
-    chunk = frame.get("delta", "")
-    if chunk:
-        return "text", chunk
+    if frame.get("delta"):
+        return "text", frame["delta"]
 
 
 def replay(rows):
-    layers = {}
-    live = {}
-    out = []
-
-    def start(now, key, local, phase):
-        ticks = budget(layers, key, local, phase)
-        deadline = None
-        if ticks:
-            deadline = now + ticks
-        live[key] = (deadline, phase, local)
-
-    for now, op, *args in rows:
-        # Stable sorting preserves opening order, even after deadline updates.
-        due = [(deadline, key, phase) for key, (deadline, phase, _) in live.items()
-               if deadline is not None and deadline <= now]
-        due.sort(key=lambda item: item[0])
-        for deadline, key, phase in due:
+    live, layers, out = {}, {}, []
+    for t, op, *args in rows:
+        due = [(end, key, phase) for key, (end, phase, *_) in live.items()
+               if end is not None and end <= t]
+        for end, key, phase in sorted(due, key=lambda x: x[0]):
             del live[key]
-            out.append([deadline, key, "idle", phase])
+            out.append([end, key, "idle", phase])
 
         if op == "tick":
             continue
-        key = args[0]
+        key, data = args
         if op == "config":
-            layers[key] = args[1]
-        elif op == "open":
+            layers[key] = data
+            continue
+        if op == "open":
+            if key in live:
+                continue
+            local, phase, chars, cursor = data, "first", {}, 0
+        else:
             if key not in live:
-                start(now, key, args[1], "first")
-        elif key in live:
-            part = unpack(args[1])
-            if part:
-                kind, value = part
-                out.append([now, key, kind, value])
-                if kind == "text":
-                    start(now, key, live[key][2], "next")
-                else:
-                    del live[key]
+                continue
+            part = unpack(data)
+            if not part:
+                continue
+            if part[0] != "text":
+                out.append([t, key, *part])
+                del live[key]
+                continue
+            _, _, local, chars, cursor = live[key]
+            for pos, char in enumerate(part[1], data.get("offset", cursor)):
+                if pos >= cursor:
+                    chars.setdefault(pos, char)
+            if cursor not in chars:
+                continue
+            text = []
+            while cursor in chars:
+                text.append(chars.pop(cursor))
+                cursor += 1
+            out.append([t, key, "text", "".join(text)])
+            phase = "next"
+
+        ticks = budget(layers, key, local, phase)
+        end = t + ticks if ticks else None
+        live[key] = (end, phase, local, chars, cursor)
     return out
 
 

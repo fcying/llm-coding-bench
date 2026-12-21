@@ -19,6 +19,10 @@
     {
       "input": "SAVE e\nADD y r\nLOAD z\nSHOW y\nSAVE s\nADD y u\nSAVE s\nLOAD e\nSHOW y\nLOAD s\nSHOW y\nLOAD e\nSAVE s\nADD x q\nLOAD s\nSHOW x\n",
       "expected": "r\n-\nru\n-\n"
+    },
+    {
+      "input": "ADD x a\nADD x b\nADD y c\nCOPY y x\nCOPY x x\nHEAD x q\nSHOW y\nHEAD y f\nSHOW x\nCOPY y z\nSHOW y\nSAVE k\nCOPY z x\nDROP x\nHEAD z r\nSHOW z\nLOAD k\nSHOW x\nSHOW z\nSHOW y\n",
+      "expected": "ab\nqb\nfb\nrb\nqb\n-\nfb\n"
     }
   ]
 }

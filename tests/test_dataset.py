@@ -33,7 +33,7 @@ class DatasetTests(unittest.TestCase):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "6.0.0")
+        self.assertEqual(self.manifest["version"], "7.0.0")
         full = select_tasks(self.manifest, self.tasks, "full")
         self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)
@@ -52,6 +52,8 @@ class DatasetTests(unittest.TestCase):
                     self.assertCountEqual(diagnoses, ["coding", "diagnosis"])
                 self.assertEqual(Counter(t["category"] for t in tasks), categories)
         smoke = select_tasks(self.manifest, full, "smoke")
+        self.assertEqual([task["id"] for task in smoke],
+                         ["go-health-gate", "c-port-field", "python-log-level", "tool-build-status"])
         self.assertEqual({t["language"] for t in smoke}, LANGUAGES)
         self.assertEqual(Counter(t["kind"] for t in smoke), {"coding": 3, "tool": 1})
         self.assertEqual({t["difficulty"] for t in smoke}, {"easy"})
@@ -117,6 +119,8 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(set(answer), {"root_cause", "evidence", "impact"})
                 self.assertTrue(answer["evidence"])
                 self.assertEqual(len(set(answer["evidence"])), len(answer["evidence"]))
+                for key in [answer["root_cause"], answer["impact"], *answer["evidence"]]:
+                    self.assertRegex(task["prompt"], rf"\b{key}\b")
                 reordered = dict(answer, evidence=list(reversed(answer["evidence"])))
                 self.assertEqual(self.evaluate_answer(task, reordered)["status"], "Passed")
                 for evidence in answer["evidence"]:
@@ -139,6 +143,8 @@ class DatasetTests(unittest.TestCase):
                 ids = [item["id"] for item in review["candidates"]]
                 correct = review["answer_ids"]
                 self.assertEqual(len(set(ids)), len(ids))
+                for candidate in review["candidates"]:
+                    self.assertIn(candidate["description"], task["prompt"])
                 self.assertEqual(len(correct), len(set(correct)))
                 self.assertGreaterEqual(len(set(correct)), 2)
                 self.assertLess(set(correct), set(ids))

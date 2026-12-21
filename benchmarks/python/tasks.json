@@ -48,12 +48,12 @@
   },
   {
     "id": "python-batch-import",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "language": "Python",
     "category": "code_generation",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Write a complete Python 3.11+ program using only the standard library. Return plain source without Markdown fences. Read zero or more LF-terminated JSON lines from stdin. For each independent line print only one compact JSON result (no whitespace outside strings) followed by LF. Object key order does not matter. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\nImport an array of pages, each an array of arbitrary JSON rows (at most 100 pages and 100 rows total; nesting at most 8, unique object keys, numbers of magnitude at most 10000). Start with no orders. Process pages in order, recording one status per page. Each page commits in full or not at all.\n\nScan rows in order. For each row:\n- Validate first. Require an object with exactly id (1..8 ASCII letters or digits, case sensitive), sku (three ASCII letters) and qty (JSON integer 1..99, never a boolean or float). Both id and sku are strings. Do not trim. On failure reject the page with [\"invalid\",i] where i is this row's zero-based index within the page.\n- Uppercase sku. An id not seen in committed pages or earlier on this page stages a new order. An existing id with identical normalized sku and qty is a no-op. Any other reuse rejects the page with [\"conflict\",i].\n\nStop at the first rejection, discard that page's staged orders and continue with the next page. A completed page commits with status [\"ok\",n], where n counts newly inserted IDs. Return an object with status (array of page statuses in order) and totals (object mapping each committed uppercase sku to its summed quantity).",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nImport an array of pages (arrays of arbitrary JSON rows), initially no orders. At most 100 pages and 100 rows total, nesting at most 8, unique object keys, number magnitudes <=10000.\n\nProcess pages and their rows in order. Stop a page at its first error, discard its changes and continue with the next page. Error indexes i are zero-based within the page.\n- Validate each row first or report [\"invalid\",i]. Require exactly three fields: id (string of 1..8 ASCII letters or digits, case sensitive), sku (string of three ASCII letters), qty (integer token 1..99, no floats or booleans). No trimming.\n- Uppercase sku. Insert if id is new; for an existing id (including earlier this page), identical sku and qty after normalization are a no-op, otherwise report [\"conflict\",i].\n- A completed page commits with status [\"ok\",n] counting new orders.\n\nReturn an object with status (array of page statuses in order) and totals (object mapping each committed uppercase sku to its summed quantity).",
     "design": {
       "skills": "Validate and normalize heterogeneous order rows and atomically import replayable pages.",
       "rationale": "Each page has a private write set. Duplicates may refer to a staged or committed order, and validation and collision checks compete for the first error.",
@@ -85,25 +85,31 @@
         "description": "Check for duplicates only against committed pages.",
         "find": "pending.get(key, accepted.get(key))",
         "replace": "accepted.get(key)",
-        "case": 3
+        "case": 1
       },
       {
         "description": "Leak staged orders on a later validation failure.",
         "find": "return [\"invalid\", index]",
         "replace": "accepted.update(pending)\n            return [\"invalid\", index]",
-        "case": 4
+        "case": 1
       },
       {
         "description": "Publish a partial page on conflict.",
         "find": "return [\"conflict\", index]",
         "replace": "accepted.update(pending)\n            return [\"conflict\", index]",
-        "case": 3
+        "case": 1
       },
       {
         "description": "Compare only product, not quantity.",
         "find": "previous != payload",
         "replace": "previous[0] != payload[0]",
-        "case": 3
+        "case": 1
+      },
+      {
+        "description": "Normalize before enforcing ASCII on SKU.",
+        "find": "r\"[A-Za-z]{3}\", row[\"sku\"]",
+        "replace": "r\"[A-Za-z]{3}\", row[\"sku\"].upper()",
+        "case": 2
       }
     ],
     "limits": {
@@ -114,12 +120,12 @@
   },
   {
     "id": "python-retry-queue",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "language": "Python",
     "category": "bugfix",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Fix the following program without changing its specified behavior. Use Python 3.11+ and only the standard library. Return the complete source file as plain text without Markdown fences. Read zero or more LF-terminated lines from stdin. Write only the specified output to stdout. Each line is an independent JSON input. Print one compact JSON result per line (no whitespace outside strings), followed by LF. Object key order does not matter. Replay an array of at most 100 commands on an empty webhook queue. Names are lowercase ASCII words. Times are integer ticks between 0 and 1000. Commands execute in list order:\n- [\"add\",name,due] schedules attempt 1, replacing any pending attempt for that name. Even an unchanged due time gets a new position.\n- [\"cancel\",name] removes the pending attempt if any.\n- [\"poll\",now,success] delivers at most one pending attempt due at or before now: earliest due first, then earliest scheduling command. Poll times never decrease. Log null if none, otherwise log [name,attempt] and remove it. If success is false and this was attempt 1, schedule attempt 2 for now+2, with this poll as its scheduling command. Success is a boolean; a second failure never retries.\nReturn the array of poll log entries. All commands have the indicated forms. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\nDefective program:\n\nimport heapq\nimport json\nimport sys\n\n\ndef dispatch(commands):\n    queue = []\n    pending = {}\n    log = []\n    for seq, (op, key, *args) in enumerate(commands):\n        if op == \"add\":\n            pending[key] = seq\n            heapq.heappush(queue, (args[0], seq, key, 1))\n        elif op == \"cancel\":\n            pending.pop(key, None)\n        else:\n            now = key\n            while queue and queue[0][0] <= now:\n                due, ticket, name, attempt = heapq.heappop(queue)\n                if name not in pending:\n                    continue\n                del pending[name]\n                log.append([name, attempt])\n                if not args[0] and attempt == 1:\n                    pending[name] = seq\n                    heapq.heappush(queue, (due + 2, seq, name, 2))\n                break\n            else:\n                log.append(None)\n    return log\n\n\nfor line in sys.stdin:\n    print(json.dumps(dispatch(json.loads(line)), separators=(\",\", \":\")))\n",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nFix dispatch. Replay an array of up to 100 commands in order on an empty webhook queue. Names are lowercase ASCII words, input times integer ticks 0..1000. Return the array of poll entries.\n- [\"add\",name,due] replaces any pending work for name with attempt 1. Even an unchanged due time gets a new position.\n- [\"cancel\",name] removes any pending attempt.\n- [\"poll\",now,success] removes one attempt due by now (inclusive): earliest due, ties by scheduling command order. Log [name,attempt], or null if none ready. If attempt 1 fails (success is false), this poll schedules attempt 2 for now+2. No other retries. Poll times never decrease; success is boolean.\n\nimport heapq\n\n\ndef dispatch(commands):\n    queue = []\n    pending = {}\n    log = []\n    for seq, (op, key, *args) in enumerate(commands):\n        if op == \"add\":\n            pending[key] = seq\n            heapq.heappush(queue, (args[0], seq, key, 1))\n        elif op == \"cancel\":\n            pending.pop(key, None)\n        else:\n            now = key\n            while queue and queue[0][0] <= now:\n                due, ticket, name, attempt = heapq.heappop(queue)\n                if name not in pending:\n                    continue\n                del pending[name]\n                log.append([name, attempt])\n                if not args[0] and attempt == 1:\n                    pending[name] = seq\n                    heapq.heappush(queue, (due + 2, seq, name, 2))\n                break\n            else:\n                log.append(None)\n    return log",
     "design": {
       "skills": "Stable priority scheduling with replacement, cancellation and a bounded retry.",
       "rationale": "Fix queue identity and delayed delivery while preserving tie order and the one-item poll contract.",
@@ -139,25 +145,31 @@
         "description": "Treat superseded heap entries as live.",
         "find": "pending.get(name) != ticket",
         "replace": "name not in pending",
-        "case": 2
+        "case": 1
       },
       {
         "description": "Base the retry delay on the old due time.",
         "find": "now + 2",
         "replace": "due + 2",
-        "case": 3
+        "case": 2
       },
       {
         "description": "Retry failed second attempts.",
         "find": "not args[0] and attempt == 1",
         "replace": "not args[0]",
-        "case": 3
+        "case": 2
       },
       {
         "description": "Order ready work by insertion time even when deadlines differ.",
         "find": "due, ticket, name, attempt = heapq.heappop(queue)",
         "replace": "entry = min((v for v in queue if v[0] <= now), key=lambda v: v[1])\n                queue.remove(entry)\n                heapq.heapify(queue)\n                due, ticket, name, attempt = entry",
-        "case": 5
+        "case": 2
+      },
+      {
+        "description": "Ignore a reschedule with the same due time.",
+        "find": "if op == \"add\":",
+        "replace": "if op == \"add\":\n            if (args[0], pending.get(key), key, 1) in queue:\n                continue",
+        "case": 1
       }
     ],
     "limits": {
@@ -257,16 +269,16 @@
   },
   {
     "id": "python-stream-idle",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "Python",
     "category": "context_understanding",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Add idle events to this streaming client. Combine the relevant files into one complete Python 3.11+ program, standard library only. Return plain source without Markdown fences. Read zero or more LF-terminated lines from stdin, each an independent JSON array of up to 100 rows. Print only replay's compact JSON array per line, followed by LF. Use supplied ticks, never a clock or network. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\n# settings.py\nIDLE = {\"first\": 5, \"next\": 3}\n\ndef options(layers, key, local):\n    # A present None requests the built-in value, not inheritance.\n    merged = layers.get(\"*\", {}) | layers.get(key, {}) | local\n    return {p: default if merged.get(p) is None else merged[p]\n            for p, default in IDLE.items()}\n\n# wire.py\ndef unpack(frame):\n    if \"error\" in frame:\n        return \"error\", frame[\"error\"]\n    if frame.get(\"done\"):\n        return \"done\", None\n    chunk = frame.get(\"delta\", \"\")\n    if chunk:\n        return \"text\", chunk\n\n# client.py\nfrom wire import unpack\n\ndef replay(rows):\n    layers, live, out = {}, {}, []\n    for t, op, *args in rows:\n        if op == \"tick\":\n            continue\n        key, data = args\n        if op == \"config\":\n            layers[key] = data\n        elif op == \"open\":\n            live.setdefault(key, data)\n        elif key in live:\n            part = unpack(data)\n            if part:\n                out.append([t, key, *part])\n                if part[0] != \"text\":\n                    del live[key]\n    return out\n\n# test_client.py (new regression)\nfrom client import replay\nassert replay([[0, 'open', 's', {'first': 0}], [2, 'open', 's', {'next': 1}],\n               [6, 'frame', 's', {'delta': ' '}], [7, 'config', '*', {'next': 9}],\n               [9, 'frame', 's', {'done': True}]]) == [\n    [6, 's', 'text', ' '], [9, 's', 'idle', 'next']]\n\nRows are [t,\"config\",scope,opts], [t,\"open\",key,opts], [t,\"frame\",key,frame] or [t,\"tick\"], in order of nondecreasing integer t in 0..1000. Keys are lowercase ASCII words; scope is a key or \"*\". Options are objects with any subset of first and next (null or integers 0..50). Frames may combine any subset of error and delta (ASCII strings, possibly empty), done and ping (booleans), and usage (integer 0..1000000000).\n\nPreserve existing behavior except expiration. Start phase first on a new open and phase next on every emitted text event. At each such start sample settings.options using current layers and this stream's original open options as local. The phase budget in ticks is fixed until the next start; zero disables this timer. Before each row close all live streams whose deadline (start + budget) is at or before t. Emit [deadline,key,\"idle\",phase] in increasing deadline order, ties by opening order of the current streams. A closed key can open afresh. Stop after the last row.",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nCombine these modules into one program. Add retransmission and idle expiry. Return replay's array; preserve other behavior.\n\n# settings.py\nIDLE = {\"first\": 5, \"next\": 3}\n\n\ndef budget(layers, key, local, phase):\n    value = (layers.get(\"*\", {}) | layers.get(key, {}) | local).get(phase)\n    return IDLE[phase] if value is None else value\n\n# wire.py\ndef unpack(frame):\n    if \"error\" in frame:\n        return \"error\", frame[\"error\"]\n    if frame.get(\"done\"):\n        return \"done\", None\n    if frame.get(\"delta\"):\n        return \"text\", frame[\"delta\"]\n\n# client.py\nfrom wire import unpack\n\ndef replay(rows):\n    live, layers, out = {}, {}, []\n    for t, op, *args in rows:\n        if op == \"tick\":\n            continue\n        key, data = args\n        if op == \"config\":\n            layers[key] = data\n        elif op == \"open\":\n            live.setdefault(key, data)\n        elif key in live:\n            part = unpack(data)\n            if not part:\n                continue\n            out.append([t, key, *part])\n            if part[0] != \"text\":\n                del live[key]\n    return out\n\nInput: array of up to 100 rows in order, ticks t nondecreasing integers 0..1000. Keys are lowercase ASCII words.\n[t,\"config\",key or \"*\",opts], [t,\"open\",key,opts], [t,\"frame\",key,frame], [t,\"tick\"]. Options: any subset of first,next (null or integers 0..50). Frames: any subset of error,delta (possibly empty ASCII strings), done,ping (booleans), usage,offset (integers 0..1000).\n\nText chunks from unpack start at offset (zero-based character position; omitted means current emitted length). For each open stream the first character received at each position wins. Emit only newly contiguous text extending the prefix from position zero, as one text event per advance; retain data beyond gaps until connected or closed. Closing discards all stream data.\n\nStart phase first on a new stream and phase next on each text emission. Sample settings.budget then using current layers and the original open options as local. Zero disables expiry for this phase. Before each row close every stream due by t inclusive, emitting [deadline,key,\"idle\",phase] ordered by deadline (phase start + sampled budget), ties by current stream opening order. Stop after the last row.",
     "design": {
-      "skills": "Integrate layered client options with frame decoding, lifecycle and idle deadlines.",
-      "rationale": "Open options attach to a stream generation. Dynamic configuration is sampled only at phase boundaries, which depend on wire precedence.",
-      "risk": "Zero disables timing, null masks inherited values, duplicate opens retain options. Rescheduling must not disturb tie order or move existing deadlines on reload."
+      "skills": "Integrate sparse retransmission, frame decoding and layered timers.",
+      "rationale": "The decoder and contiguous cursor determine which rows sample a new policy; a gap can defer that transition across a reload or expiry.",
+      "risk": "A duplicate must not renew a lease. Reopened streams need a fresh buffer and tie position; null, zero and absent budgets differ."
     },
     "source_file": "main.py",
     "compile": null,
@@ -279,64 +291,88 @@
     "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Allow a boundary frame to rescue a stream.",
-        "find": "deadline <= now",
-        "replace": "deadline < now",
+        "description": "Rescue a stream exactly at expiry.",
+        "find": "end <= t",
+        "replace": "end < t",
+        "case": 1
+      },
+      {
+        "description": "Break ties by key.",
+        "find": "sorted(due, key=lambda x: x[0])",
+        "replace": "sorted(due)",
+        "case": 1
+      },
+      {
+        "description": "Reorder streams on text.",
+        "find": "live[key] = (end, phase, local, chars, cursor)",
+        "replace": "live.pop(key, None)\n        live[key] = (end, phase, local, chars, cursor)",
+        "case": 1
+      },
+      {
+        "description": "Reset on duplicate open.",
+        "find": "if key in live:",
+        "replace": "if False:",
         "case": 2
       },
       {
-        "description": "Count an empty delta as progress.",
-        "find": "if chunk:",
-        "replace": "if \"delta\" in frame:",
+        "description": "Inherit rather than reset on null.",
+        "find": "value = (layers.get(\"*\", {}) | layers.get(key, {}) | local).get(phase)",
+        "replace": "value = next((m[phase] for m in (local, layers.get(key, {}), layers.get(\"*\", {})) if m.get(phase) is not None), None)",
         "case": 2
       },
       {
-        "description": "Break deadline ties by stream key.",
-        "find": "due.sort(key=lambda item: item[0])",
-        "replace": "due.sort()",
+        "description": "Patch a replaced layer.",
+        "find": "layers[key] = data",
+        "replace": "layers.setdefault(key, {}).update(data)",
+        "case": 2
+      },
+      {
+        "description": "Freeze both budgets at open.",
+        "find": "data, \"first\", {}, 0",
+        "replace": "{p: budget(layers, key, data, p) for p in IDLE}, \"first\", {}, 0",
+        "case": 2
+      },
+      {
+        "description": "Prioritize tenant over local.",
+        "find": "layers.get(key, {}) | local",
+        "replace": "local | layers.get(key, {})",
+        "case": 2
+      },
+      {
+        "description": "Lose empty errors.",
+        "find": "if \"error\" in frame:",
+        "replace": "if frame.get(\"error\"):",
+        "case": 2
+      },
+      {
+        "description": "Let retries overwrite buffered characters.",
+        "find": "chars.setdefault(pos, char)",
+        "replace": "chars[pos] = char",
         "case": 3
       },
       {
-        "description": "Replace the original open options on a duplicate.",
-        "find": "if key not in live:",
-        "replace": "if True:",
-        "case": 6
+        "description": "Drop chunks starting before the cursor, even if they extend it.",
+        "find": "if pos >= cursor:",
+        "replace": "if data.get(\"offset\", cursor) >= cursor:",
+        "case": 3
       },
       {
-        "description": "Treat an explicit reset as inheritance.",
-        "find": "if phase in layer:",
-        "replace": "if layer.get(phase) is not None:",
-        "case": 6
+        "description": "Forget out-of-order chunks between frames.",
+        "find": "_, _, local, chars, cursor = live[key]",
+        "replace": "_, _, local, chars, cursor = live[key]\n            chars.clear()",
+        "case": 3
       },
       {
-        "description": "Reload by patching an old layer.",
-        "find": "layers[key] = args[1]",
-        "replace": "layers.setdefault(key, {}).update(args[1])",
-        "case": 6
+        "description": "Renew idle deadlines on gaps and replays.",
+        "find": "if cursor not in chars:\n                continue",
+        "replace": "if cursor not in chars:\n                old_phase = live[key][1]\n                delay = budget(layers, key, local, old_phase)\n                live[key] = (t + delay if delay else None, old_phase, local, chars, cursor)\n                continue",
+        "case": 3
       },
       {
-        "description": "Freeze both phase options at open time.",
-        "find": "start(now, key, args[1], \"first\")",
-        "replace": "start(now, key, {p: budget(layers, key, args[1], p) for p in IDLE}, \"first\")",
-        "case": 7
-      },
-      {
-        "description": "Let tenant policy override local options.",
-        "find": "local, layers.get(key, {})",
-        "replace": "layers.get(key, {}), local",
-        "case": 7
-      },
-      {
-        "description": "Let done hide an empty error.",
-        "find": "if \"error\" in frame:",
-        "replace": "if frame.get(\"error\"):",
-        "case": 7
-      },
-      {
-        "description": "Treat the latest text receipt as a new opening for deadline ties.",
-        "find": "live[key] = (deadline, phase, local)",
-        "replace": "live.pop(key, None)\n        live[key] = (deadline, phase, local)",
-        "case": 8
+        "description": "Publish empty deltas as visible progress.",
+        "find": "            if not part:",
+        "replace": "            if data.get(\"delta\") == \"\" and not part:\n                out.append([t, key, \"text\", \"\"])\n            if not part:",
+        "case": 1
       }
     ],
     "limits": {
@@ -347,12 +383,12 @@
   },
   {
     "id": "python-catalog-cache",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "language": "Python",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "coding",
-    "prompt": "Diagnose and repair the Python 3.11+ catalog client. Return only complete plain source without Markdown fences. Use only the standard library. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\nA rollout added path purges and doubled the connection pool. Customers still see old labels; stale counts rose even on a healthy origin. Deployed traces (runs start cold; - means no fetch):\nrun t locale path   origin    result\nA   0 en     /help  200 v1    load Help\nA   0 fr     /help  200 v1    load Aide\nA   1 purge  /help\nA   1 en     /help  200 v2    load Support\nA   1 fr     /help  -         hit Aide\nB   0 en     /shop  200 v2    load Open\nB   4 en     /shop  304       stale Open\nC   0 en     /shop  200 v2    load Open\nC   6 en     /shop  timeout   stale Open\nC   7 en     /shop  -         hit Open\n\nRead zero or more LF-terminated JSON lines from stdin, each an independent array of up to 100 rows starting with an empty cache. Process in order even at equal ticks. Ticks are nondecreasing integers 0..1000. Print only a compact JSON array of [status,body] pairs per line, one pair per request in order, followed by LF.\n\n- [t,locale,path,reply] requests a representation. Locale and path are nonempty case-sensitive ASCII strings. No network: if fetched, reply null means outage, otherwise [tag,body] with nonempty ASCII tag and possibly empty ASCII body. Tags identify bodies only within a locale and path. Use fetch semantics below.\n- [t,\"purge\",path] marks every cached locale for this path unconfirmed, retaining bodies, tags and timestamps. No output for this row.\n- Age is ticks since last successful load or validation. A confirmed entry younger than 4 ticks returns [\"hit\",body] without fetching or updating. Otherwise fetch with the stored tag regardless of age or confirmation (None if absent).\n- A 200 stores the new tag and body with status \"load\". A 304 returns the cached body with \"validated\". Both confirm and reset age for only the requested representation.\n- On outage return [\"stale\",body] only for confirmed entries younger than 7 ticks; otherwise [\"error\",null]. Outages never change state.\n\nDeployed replay:\n\nimport json\nimport sys\n\n\nclass Unavailable(Exception):\n    pass\n\n\nclass NotModified(Exception):\n    pass\n\n\ndef fetch(reply, validator):\n    if reply is None:\n        raise Unavailable\n    if reply[0] == validator:\n        raise NotModified\n    return reply\n\n\ndef replay(rows):\n    cache = {}\n    log = []\n    dirty = set()\n    for row in rows:\n        if len(row) == 3:\n            dirty.add(row[2])\n            continue\n        now, locale, path, reply = row\n        key = locale, path\n        old = cache.get(key)\n        if old and path not in dirty and now < old[0] + 4:\n            log.append([\"hit\", old[2]])\n            continue\n        try:\n            tag, body = fetch(reply, old[1] if old else None)\n            status = \"load\"\n        except (Unavailable, NotModified):\n            if not old or now >= old[0] + 7:\n                log.append([\"error\", None])\n                continue\n            _, tag, body = old\n            status = \"stale\"\n        dirty.discard(path)\n        cache[key] = (now, tag, body)\n        log.append([status, body])\n    return log\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nDiagnose and repair a catalog client. After adding purges and doubling the pool, stale counts rose even on a healthy origin. Deployed traces (cold runs; - means no fetch):\nrun t locale path   origin    result\nA   0 en     /help  200 v1    load Help\nA   0 fr     /help  200 v1    load Aide\nA   1 purge  /help\nA   1 en     /help  200 v2    load Support\nA   1 fr     /help  -         hit Aide\nB   0 en     /shop  200 v2    load Open\nB   4 en     /shop  304       stale Open\nC   0 en     /shop  200 v2    load Open\nC   6 en     /shop  timeout   stale Open\nC   7 en     /shop  -         hit Open\n\nReplay an array of up to 100 rows in order from a cold cache. Ticks t are nondecreasing integers 0..1000. Return an array of [status,body] pairs in request order (one per request).\n- [t,locale,path,reply] requests one representation. Locale and path are nonempty case-sensitive ASCII strings (locale may be \"purge\"). Reply simulates the origin: null for outage or [tag,body], ASCII strings, tag nonempty. Tags identify bodies within that locale and path only.\n- [t,\"purge\",path] unconfirms all cached locales of the path, retaining data and timestamps. No output.\n- Age measures ticks since successful load or validation. A confirmed entry younger than 4 returns [\"hit\",body] without changes. Otherwise fetch with the stored tag even if old or unconfirmed (None if absent).\n- New data: store and return [\"load\",body]. NotModified: return [\"validated\",cached body]. Both confirm and reset age only for that representation.\n- Outage never changes state. Return [\"stale\",cached body] only if confirmed and younger than 7; else [\"error\",null].\n\nDeployed code:\n\nclass Unavailable(Exception):\n    pass\n\n\nclass NotModified(Exception):\n    pass\n\n\ndef fetch(reply, validator):\n    if reply is None:\n        raise Unavailable\n    if reply[0] == validator:\n        raise NotModified\n    return reply\n\n\ndef replay(rows):\n    cache = {}\n    log = []\n    dirty = set()\n    for row in rows:\n        if len(row) == 3:\n            dirty.add(row[2])\n            continue\n        now, locale, path, reply = row\n        key = locale, path\n        old = cache.get(key)\n        if old and path not in dirty and now < old[0] + 4:\n            log.append([\"hit\", old[2]])\n            continue\n        try:\n            tag, body = fetch(reply, old[1] if old else None)\n            status = \"load\"\n        except (Unavailable, NotModified):\n            if not old or now >= old[0] + 7:\n                log.append([\"error\", None])\n                continue\n            _, tag, body = old\n            status = \"stale\"\n        dirty.discard(path)\n        cache[key] = (now, tag, body)\n        log.append([status, body])\n    return log",
     "design": {
       "skills": "Separate freshness from invalidation and trace conditional requests through success and outage paths.",
       "rationale": "A purge fans out across locales but confirmation and age updates belong to one representation. Different problems produce apparent hits on unconfirmed content.",
@@ -372,49 +408,49 @@
         "description": "Share the same path across locales.",
         "find": "key = locale, path",
         "replace": "key = path",
-        "case": 2
+        "case": 1
       },
       {
         "description": "Route a successful conditional validation through outage recovery.",
         "find": "except Unavailable:",
         "replace": "except (Unavailable, NotModified):",
-        "case": 3
+        "case": 2
       },
       {
         "description": "Renew freshness when serving stale content.",
         "find": "log.append([\"stale\", old[2]])",
         "replace": "cache[key] = (now, old[1], old[2])\n                log.append([\"stale\", old[2]])",
-        "case": 4
+        "case": 2
       },
       {
         "description": "Discard the validator once a failure can no longer serve stale data.",
         "find": "log.append([\"error\", None])",
         "replace": "cache.pop(key, None)\n                log.append([\"error\", None])",
-        "case": 3
+        "case": 2
       },
       {
         "description": "Confirm sibling locales after one successful refresh.",
         "find": "dirty.discard(key)",
         "replace": "dirty = {k for k in dirty if k[1] != path}",
-        "case": 6
+        "case": 3
       },
       {
         "description": "Drop the validator for unconfirmed entries.",
         "find": "if old:\n                validator = old[1]",
         "replace": "if usable:\n                validator = old[1]",
-        "case": 7
+        "case": 3
       },
       {
         "description": "Serve stale content even after a purge.",
         "find": "if usable and now < old[0] + 7:",
         "replace": "if old and now < old[0] + 7:",
-        "case": 7
+        "case": 3
       },
       {
         "description": "Consume invalidation on a failed refresh.",
         "find": "except Unavailable:",
         "replace": "except Unavailable:\n            dirty.discard(key)",
-        "case": 7
+        "case": 3
       }
     ],
     "limits": {
@@ -492,46 +528,46 @@
   },
   {
     "id": "python-review-flight",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "Python",
     "category": "review",
     "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this Python 3.11 asyncio loader. One event loop, default task factory. String keys. Each get and close runs in its own Task. fetch suspends, then returns an immutable value; it propagates cancellation. Only get and close Tasks can be externally cancelled. The loop keeps running. Scenarios may assume a fetch remains pending until explicitly allowed to finish.\n\nShare a pending fetch per key. New gets must not join completed or forgotten work. Forget only detaches: existing waiters keep their result. Cancelling one waiter must not cancel another's fetch; when the last waiter leaves a still-pending fetch it must request cancellation, even after forget. Cleanup must not disturb replacements. Once close starts, reject new gets. Each uncancelled close must return normally after all fetches (including detached ones) finish. Cancelling a close must affect only that caller.\n\nimport asyncio\n\nclass Slot:\n    def __init__(self, key):\n        self.task = asyncio.create_task(fetch(key))\n        self.users = 0\n\nclass Loader:\n    def __init__(self):\n        self.slots = {}\n        self.running = set()\n        self.drain = None\n\n    def forget(self, key):\n        self.slots.pop(key, None)\n\n    async def get(self, key):\n        if self.drain is not None:\n            raise RuntimeError(\"closed\")\n        slot = self.slots.get(key)\n        if slot is None or slot.task.done():\n            slot = self.slots[key] = Slot(key)\n            self.running.add(slot.task)\n            slot.task.add_done_callback(self.running.discard)\n        slot.users += 1\n        try:\n            return await asyncio.shield(slot.task)\n        finally:\n            slot.users -= 1\n            if not slot.users:\n                current = self.slots.pop(key, None)\n                if current is slot and not slot.task.done():\n                    slot.task.cancel()\n\n    async def close(self):\n        if self.drain is None:\n            work = asyncio.gather(*self.running, return_exceptions=True)\n            self.drain = asyncio.shield(work)\n        await self.drain\n\nEvaluate each scenario independently. Select every real violation and no others. Return exactly one JSON object {\"selected_ids\":[\"ID\"]}; order does not matter, no duplicates, prose or extra keys.\n\nA: With two gets already awaiting one pending fetch, cancelling one can cancel the other through the shared fetch.\nB: If a forgotten fetch finishes after a replacement starts, a third get can start yet another fetch while the replacement is pending.\nC: After forget with no replacement, cancelling the sole suspended get can leave its fetch running without a cancellation request.\nD: A new get can reuse a completed fetch between its completion and the running-set callback.\nE: If two closes are suspended on a pending drain, cancelling one can make the other raise CancelledError.\nF: Cancelling the only close suspended on a pending drain can send cancellation through gather to an active fetch.\nG: With no cancellations, forgetting a pending fetch before close can let close return while that fetch is still running.",
+    "prompt": "Review this Python 3.11 asyncio loader. One event loop, default task factory. Each get/close has its own Task. Fetches suspend until released and propagate cancellation.\n\nGets should share pending work. Forget detaches it only from new gets. A last departing waiter must cancel pending work, even if detached, without disturbing replacements. Close must wait for all fetches including detached ones. Caller cancellation should be isolated.\n\nimport asyncio\n\nclass Slot:\n    def __init__(self, key):\n        self.task = asyncio.create_task(fetch(key))\n        self.users = 0\n\nclass Loader:\n    def __init__(self):\n        self.slots = {}\n        self.running = set()\n        self.drain = None\n\n    def forget(self, key):\n        self.slots.pop(key, None)\n\n    async def get(self, key):\n        if self.drain is not None:\n            raise RuntimeError(\"closed\")\n        slot = self.slots.get(key)\n        if slot is None or slot.task.done():\n            slot = self.slots[key] = Slot(key)\n            self.running.add(slot.task)\n            slot.task.add_done_callback(self.running.discard)\n        slot.users += 1\n        try:\n            return await asyncio.shield(slot.task)\n        finally:\n            slot.users -= 1\n            if not slot.users:\n                current = self.slots.pop(key, None)\n                if current is slot and not slot.task.done():\n                    slot.task.cancel()\n\n    async def close(self):\n        if self.drain is None:\n            work = asyncio.gather(*self.running, return_exceptions=True)\n            self.drain = asyncio.shield(work)\n        await self.drain\n\nTrace from empty, same key throughout. Run ready work to quiescence after every individual start, forget or cancel. No fetch is released.\n1. Start gets P and Q. Cancel P.\n2. Forget. Start get R. Cancel Q.\n3. Start get S. Cancel R.\n4. Start closes X and Y. Cancel X.\n\nSelect all true findings for this trace. Return only JSON {\"selected_ids\":[\"ID\"]}, any order, no duplicates or extra keys.\n\nA: Cancelling P requests cancellation of its shared fetch despite Q.\nB: S starts a third fetch even though the replacement started for R is pending.\nC: When R exits, the first two fetches are pending without get waiters or cancellation requests.\nD: When X starts, slots still maps the key to S's slot.\nE: Y ends with CancelledError despite not being cancelled directly.\nF: Cancelling X also requests cancellation of S's fetch through gather.\nG: The gather created by X excludes the fetch detached by forget.",
     "design": {
-      "skills": "Trace cancellation through per-waiter and shared shields, detached generations, and shutdown.",
-      "rationale": "Cleanup must distinguish slot ownership from dictionary membership. Cancellation of a shield wrapper can have a different scope than cancellation of the wrapped work.",
-      "risk": "An old last waiter pops a replacement before testing identity, and a detached task receives no cancellation. A shared shield lets one close caller poison another without cancelling the inner gather."
+      "skills": "Trace two generations of detached cleanup, per-waiter shields and shared shutdown.",
+      "rationale": "A stale last waiter removes the next slot, setting up a second incorrect cleanup. Registry membership differs from task liveness and from drain membership.",
+      "risk": "Get shields are private, but the two closes share a shield. Cancelling its wrapper affects Y, not the inner gather."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "With two gets already awaiting one pending fetch, cancelling one can cancel the other through the shared fetch."
+          "description": "Cancelling P requests cancellation of its shared fetch despite Q."
         },
         {
           "id": "B",
-          "description": "If a forgotten fetch finishes after a replacement starts, a third get can start yet another fetch while the replacement is pending."
+          "description": "S starts a third fetch even though the replacement started for R is pending."
         },
         {
           "id": "C",
-          "description": "After forget with no replacement, cancelling the sole suspended get can leave its fetch running without a cancellation request."
+          "description": "When R exits, the first two fetches are pending without get waiters or cancellation requests."
         },
         {
           "id": "D",
-          "description": "A new get can reuse a completed fetch between its completion and the running-set callback."
+          "description": "When X starts, slots still maps the key to S's slot."
         },
         {
           "id": "E",
-          "description": "If two closes are suspended on a pending drain, cancelling one can make the other raise CancelledError."
+          "description": "Y ends with CancelledError despite not being cancelled directly."
         },
         {
           "id": "F",
-          "description": "Cancelling the only close suspended on a pending drain can send cancellation through gather to an active fetch."
+          "description": "Cancelling X also requests cancellation of S's fetch through gather."
         },
         {
           "id": "G",
-          "description": "With no cancellations, forgetting a pending fetch before close can let close return while that fetch is still running."
+          "description": "The gather created by X excludes the fetch detached by forget."
         }
       ],
       "answer_ids": [
@@ -581,16 +617,16 @@
   },
   {
     "id": "python-lease-broker",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "Python",
     "category": "code_generation",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Write a complete Python 3.11+ program using only the standard library. Return plain source without Markdown fences. Read zero or more LF-terminated JSON lines from stdin. For each independent line print only one compact JSON result (no whitespace outside strings) followed by LF. Object key order does not matter. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\nRun a device broker. Input is an array of up to 100 well-formed commands with nondecreasing integer times t in 0..500. Devices a, b and c start free and open. A bundle is a nonempty string of distinct devices in alphabetical order, e.g. \"ac\". Clients (1..12 lowercase ASCII letters) may have only one outstanding request each, waiting or leased. Return the chronological array of events below and no others.\n\nVisit each integer tick through the last command time inclusive, even ticks without input. Before this tick's commands:\n1. End leases expiring now in lexicographic bundle order. Free each bundle and emit [t,\"expire\",client,bundle,token].\n2. Remove waiters whose deadline is now, emitting [t,\"timeout\",client] in arrival order.\n3. Dispatch.\n\nRun this tick's commands in input order, dispatching again after EACH command:\n- [t,\"want\",client,choices,ttl,wait] joins the queue with deadline t+wait. Reject if already waiting or leased. Choices is a nonempty ordered array of distinct bundles. Both ttl and wait are integers 1..50.\n- [t,\"release\",client,token] ends the client's lease, frees its bundle and emits [t,\"release\",client,bundle,token]. Reject unless the supplied token (integer 1..1000000000) matches this client's active lease.\n- [t,\"cancel\",client] removes a waiting request and emits [t,\"cancel\",client]. Reject unless waiting.\n- [t,\"drain\",device] closes one device to new grants without revoking leases. [t,\"open\",device] reopens it. Both are idempotent.\n- [t,\"tick\"] does nothing.\nA rejection emits [t,\"reject\",client] without changing state.\n\nEach dispatch starts with all free open devices available. Scan waiters once in arrival order:\n- Grant the first choice whose devices are ALL available. Remove those devices from availability, remove the waiter, lease the entire bundle until t+ttl and emit [t,\"grant\",client,bundle,token]. Tokens start at 1 and increase by 1 globally per grant.\n- Only if no grant is possible, leave the waiter in place and protect its first choice containing no closed device (if any), even if some members are leased or protected. Remove all members of that choice from availability for the rest of this pass only. Protection does not create a lease or persist between passes.",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nReplay an array of up to 100 commands with nondecreasing integer ticks t in 0..500. Devices a,b,c start open and free. Clients are 1..12 lowercase ASCII letters. A bundle lists one or more distinct devices alphabetically, e.g. \"ac\". Return only the event array, in emission order.\n\nAt every integer tick through the last command, even in gaps:\n1. End expiring leases in bundle order (lexicographic), emitting [t,\"expire\",client,bundle,token].\n2. Remove waiters at deadline in arrival order, emitting [t,\"timeout\",client].\n3. Dispatch. Then process commands in input order, dispatching after EACH.\n\nCommands (invalid client operation: emit [t,\"reject\",client] without changes):\n- [t,\"want\",client,choices,ttl,wait] queue; reject if already waiting or leased. Choices: nonempty preference list of distinct bundles. Deadline t+wait; wait and ttl integers 1..50.\n- [t,\"release\",client,token] end this client's matching lease and emit [t,\"release\",client,bundle,token]; reject mismatches. Tokens are positive integers <=10^9.\n- [t,\"cancel\",client] remove a waiter and emit [t,\"cancel\",client]; reject nonwaiters.\n- [t,\"drain\",device] close to new grants only; [t,\"open\",device] reopen. Both idempotent. [t,\"tick\"] no effect.\n\nA dispatch plans simultaneous grants using free open devices. Each grant takes one complete choice; no overlaps. Scan waiters in arrival order:\n- Include this waiter if feasible with everyone already included. Their tentative bundle choices may all change, but existing leases cannot change.\n- Otherwise keep waiting and protect this waiter's first all-open choice, if any, even if busy or already protected. Its devices are forbidden only to LATER waiters for this dispatch.\n\nAmong feasible plans for the included waiters, minimize their vector of choice indexes lexicographically in arrival order. In that order remove them from the queue and emit [t,\"grant\",client,bundle,token]. Leases expire at t+ttl. Issue consecutive tokens from 1 globally.",
     "design": {
-      "skills": "Schedule atomic device bundles with fencing, expiry, draining and temporary reservations.",
-      "rationale": "A blocked waiter may change the feasibility of later choices without holding any lease. Cancellation, timeouts and drain changes all require a fresh pass before later commands.",
-      "risk": "Grant any usable alternative before protecting a bundle. Protection can propagate through blocked waiters but must never outlive a pass; an expiring lease never reopens a drained device."
+      "skills": "Coordinate preference-ordered atomic device grants with queue fairness, fencing and deadlines.",
+      "rationale": "Each waiter constrains the current plan, not past leases. Admitting an older request can require moving multiple tentative grants; a protection constrains only subsequent waiters.",
+      "risk": "A single greedy pass loses feasible grants. Sorting requests by number of choices, maximizing grant count or freezing alternatives can each violate priority."
     },
     "source_file": "main.py",
     "compile": null,
@@ -603,52 +639,70 @@
     "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Sort bundles instead of honoring preference order.",
-        "find": "for bundle in choices:\n                if available",
-        "replace": "for bundle in sorted(choices):\n                if available",
+        "description": "Sort choices rather than honor preferences.",
+        "find": "for b in choices\n                        if blocked",
+        "replace": "for b in sorted(choices)\n                        if blocked",
         "case": 1
       },
       {
-        "description": "Delay all intermediate grants until an input tick.",
+        "description": "Defer grants until an input tick.",
         "find": "            dispatch(clock)",
-        "replace": "            if clock == now:\n                dispatch(clock)",
-        "case": 2
+        "replace": "            if clock == t:\n                dispatch(clock)",
+        "case": 1
       },
       {
-        "description": "Accept an old lease token for a recycled client.",
-        "find": "and leases[bundle][1] == args[1]",
-        "replace": "and args[1] > 0",
+        "description": "Accept stale client tokens.",
+        "find": "and leases[b][1] == params[0]",
+        "replace": "and params[0] > 0",
+        "case": 1
+      },
+      {
+        "description": "Reopen drained devices on expiry.",
+        "find": "del leases[b]\n                    events",
+        "replace": "del leases[b]\n                    closed.difference_update(b)\n                    events",
         "case": 3
       },
       {
-        "description": "Reopen drained members on expiry.",
-        "find": "del leases[bundle]\n                    events",
-        "replace": "del leases[bundle]\n                    closed.difference_update(bundle)\n                    events",
-        "case": 7
-      },
-      {
-        "description": "Let later requests bypass protection.",
-        "find": "if closed.isdisjoint(bundle):",
-        "replace": "if False:",
-        "case": 6
+        "description": "Bypass protection.",
+        "find": "if closed.isdisjoint(b)",
+        "replace": "if False",
+        "case": 2
       },
       {
         "description": "Protect all alternatives.",
-        "find": "available.difference_update(bundle)\n                        break",
-        "replace": "available.difference_update(bundle)",
-        "case": 6
+        "find": "next((b for b in choices if closed.isdisjoint(b)), \"\")",
+        "replace": "\"\".join(b for b in choices if closed.isdisjoint(b))",
+        "case": 2
       },
       {
-        "description": "Reserve the first bundle even when it includes a drained device.",
-        "find": "if closed.isdisjoint(bundle):",
-        "replace": "if True:",
-        "case": 7
+        "description": "Protect even a drained first choice.",
+        "find": "if closed.isdisjoint(b)",
+        "replace": "if True",
+        "case": 3
       },
       {
-        "description": "Permit a partial bundle grant.",
-        "find": "available.issuperset(bundle)",
-        "replace": "not available.isdisjoint(bundle)",
-        "case": 8
+        "description": "Grant partial bundles.",
+        "find": "blocked.isdisjoint(b)",
+        "replace": "not blocked.issuperset(b)",
+        "case": 3
+      },
+      {
+        "description": "Freeze each tentative grant immediately.",
+        "find": "plans = extended",
+        "replace": "plans = extended[:1]",
+        "case": 4
+      },
+      {
+        "description": "Prioritize the newest admitted waiter in a tie.",
+        "find": "for plan in plans for b in choices",
+        "replace": "for b in choices for plan in plans",
+        "case": 4
+      },
+      {
+        "description": "Move at most one earlier grant to admit the next waiter.",
+        "find": "if blocked.isdisjoint(b)",
+        "replace": "if sum(x != y for x, y in zip(plan, plans[0])) <= 1 and blocked.isdisjoint(b)",
+        "case": 4
       }
     ],
     "limits": {
@@ -659,16 +713,16 @@
   },
   {
     "id": "python-ledger-outbox",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "Python",
     "category": "bugfix",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Repair this ledger. Return only complete plain Python 3.11+ source without Markdown fences; standard library only. Read zero or more LF-terminated JSON lines from stdin. Each is an independent array of up to 100 commands. Print only [log,outbox] as compact JSON followed by LF per line. Initially balances are zero; receipts, transaction stack and outbox are empty. Log once per command. Labels, receipt IDs and accounts are lowercase ASCII words. Test files are at most 32 KiB; their expected compact output fits in 8 KiB.\n\n- [\"begin\",label] opens a nested or outermost frame seeing current balances and receipts. Log \"ok\". Labels may repeat.\n- [\"balance\",account] always logs its current balance, including tentative writes even in failed frames.\n- [\"post\",id,account,delta] takes a nonzero integer delta in -100..100. Look up the receipt ID first. For the same account and delta log \"repeat\" without writing; any other reuse is a \"conflict\". A new ID that would produce a negative balance gives \"overdrawn\". Otherwise apply the delta, record the ID and payload, and log \"ok\".\n- Conflict and overdraft log the indicated error, write nothing and mark only the current frame failed. While failed, begin and post just log \"blocked\". Earlier writes remain visible.\n- [\"commit\"] or [\"abort\"] closes the innermost frame. Abort or failed commit restores balances and receipts at frame entry, discards that frame's changes and logs \"rolled\". Healthy commit logs \"ok\" and folds changes into the parent if any. A healthy outermost commit makes balances and receipts permanent and emits events as below.\n- [\"rewind\",label] restores the entry state of the innermost active frame with that label, discarding all its changes and removing all descendants. Leave that frame open, healthy and reusable, even if it or a descendant had failed. Log \"rolled\". If no match, log \"missing\" without effects.\n- With no frame, post, commit and abort just log \"outside\". Discard uncommitted work silently at end of input.\n\nFor each healthy outermost commit append [account,old,new] once per account with a net balance change since outermost begin. Order by first successful writing post per account, including committed children in execution order but excluding repeats and all discarded work. Net-zero accounts emit nothing but retain successful receipts.\n\nDefective program:\n\nimport json\nimport sys\n\n\ndef replay(commands):\n    balances = {}\n    receipts = {}\n    frames = []\n    log = []\n    events = []\n    for op, *args in commands:\n        if op == \"balance\":\n            log.append(balances.get(args[0], 0))\n        elif op == \"begin\":\n            if frames and frames[-1][\"failed\"]:\n                log.append(\"blocked\")\n                continue\n            frames.append({\"label\": args[0], \"before\": balances.copy(),\n                           \"ids\": receipts.copy(),\n                           \"touched\": {}, \"failed\": False})\n            log.append(\"ok\")\n        elif op == \"rewind\":\n            for index, frame in enumerate(frames):\n                if frame[\"label\"] == args[0]:\n                    del frames[index + 1:]\n                    balances = frame[\"before\"]\n                    receipts = frame[\"ids\"]\n                    frame[\"failed\"] = False\n                    log.append(\"rolled\")\n                    break\n            else:\n                log.append(\"missing\")\n        elif not frames:\n            log.append(\"outside\")\n        elif op == \"post\":\n            frame = frames[-1]\n            receipt, account, delta = args\n            if frame[\"failed\"]:\n                log.append(\"blocked\")\n            elif receipt in receipts:\n                if receipts[receipt] == (account, delta):\n                    log.append(\"repeat\")\n                else:\n                    frame[\"failed\"] = True\n                    log.append(\"conflict\")\n            elif balances.get(account, 0) + delta < 0:\n                frame[\"failed\"] = True\n                log.append(\"overdrawn\")\n            else:\n                balances[account] = balances.get(account, 0) + delta\n                receipts[receipt] = (account, delta)\n                frame[\"touched\"][account] = None\n                log.append(\"ok\")\n        else:\n            frame = frames.pop()\n            if op == \"abort\" or frame[\"failed\"]:\n                if frames and frame[\"failed\"]:\n                    frames[-1][\"failed\"] = True\n                balances = frame[\"before\"]\n                receipts = frame[\"ids\"]\n                log.append(\"rolled\")\n            elif frames:\n                frames[-1][\"touched\"] = {**frame[\"touched\"], **frames[-1][\"touched\"]}\n                log.append(\"ok\")\n            else:\n                for account in frame[\"touched\"]:\n                    old = frame[\"before\"].get(account, 0)\n                    if balances.get(account, 0) != old:\n                        events.append([account, old, balances[account]])\n                log.append(\"ok\")\n    return [log, events]\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n",
+    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nRepair the ledger. Input: array of up to 100 commands; labels, receipt IDs and accounts are lowercase ASCII words. Return [log,outbox]. Log once per command. Start empty, balances zero. Log \"ok\" on successful changes unless specified otherwise.\n\n- [\"begin\",label] opens a frame on current state. Frames nest; labels can repeat.\n- [\"balance\",account] logs current balance including tentative writes even in failed frames.\n- [\"post\",id,account,delta] (nonzero integer, -100..100): existing receipt ID logs \"repeat\" for identical payload, else \"conflict\". For a new ID apply delta and record receipt.\n- [\"void\",id] removes a receipt created in this outer transaction (including ancestors and committed children), reversing its delta and freeing its ID for reuse as new. Absent or permanent ID: log \"missing\" without effects.\n- Reject any change that would make a balance negative with \"overdrawn\" (test current balance only). Conflict and overdraft write nothing and fail only the current frame. While failed, begin/post/void just log \"blocked\".\n- [\"abort\"] or [\"commit\"] pops one frame. Abort or failed commit restores frame entry state, logging \"rolled\". Healthy commit retains changes in the parent, or makes them permanent if outermost.\n- [\"rewind\",label] restores the innermost matching frame's entry state and removes descendants. Leave that frame open and healthy even on failure recovery. Log \"rolled\"; if no match log \"missing\" without effects.\n- Outside frames post/void/commit/abort log \"outside\". Discard unfinished work silently at line end.\n\nOnly healthy outermost commits append to outbox: [account,old,new] once per net change since that frame opened, ordered by first surviving new receipt per account in post order (ignore repeats, voided and rolled-back writes). Rollback restores receipt order as well as payloads. Net-zero accounts still keep receipts.\n\nDefective code:\n\ndef replay(commands):\n    balances, ids = {}, {}\n    stack, log, events = [], [], []\n    failed = False\n    for op, *args in commands:\n        status = \"ok\"\n        if op == \"balance\":\n            status = balances.get(args[0], 0)\n        elif op == \"rewind\":\n            for i in range(len(stack)):\n                label, old, saved = stack[i]\n                if label == args[0]:\n                    del stack[i + 1:]\n                    balances, ids = old, saved\n                    status, failed = \"rolled\", False\n                    break\n            else:\n                status = \"missing\"\n        elif failed and op in (\"begin\", \"post\", \"void\"):\n            status = \"blocked\"\n        elif op == \"begin\":\n            stack.append((args[0], balances.copy(), ids.copy()))\n        elif not stack:\n            status = \"outside\"\n        elif op in (\"abort\", \"commit\"):\n            _, old, saved = stack.pop()\n            if op == \"abort\" or failed:\n                balances, ids = old, saved\n                status, failed = \"rolled\", failed and bool(stack)\n            elif not stack:\n                touched = dict.fromkeys(a for a, _ in ids.values())\n                for a in touched:\n                    if balances[a] != old.get(a, 0):\n                        events.append([a, old.get(a, 0), balances[a]])\n        elif op == \"void\":\n            r = args[0]\n            if r not in ids or r in stack[-1][2]:\n                status = \"missing\"\n            else:\n                a, delta = ids[r]\n                if balances[a] < delta:\n                    status, failed = \"overdrawn\", True\n                else:\n                    balances[a] -= delta\n                    del ids[r]\n        else:\n            r, a, delta = args\n            value = balances.get(a, 0) + delta\n            if r in ids:\n                status = \"repeat\" if ids[r] == (a, delta) else \"conflict\"\n                failed = status == \"conflict\"\n            elif value < 0:\n                status, failed = \"overdrawn\", True\n            else:\n                ids[r] = a, delta\n                balances[a] = value\n        log.append(status)\n    return [log, events]",
     "design": {
-      "skills": "Repair nested savepoint recovery, idempotent receipts and commit-time change publication.",
-      "rationale": "Rewind retains a reusable entry image; abort consumes it. Child commits affect first-touch ordering but must remain reversible by an ancestor even across repeated rewinds.",
-      "risk": "An active rewind target can be shadowed by name. Receipt identity outlives a net-zero commit, while writes and ordering from discarded branches must disappear together."
+      "skills": "Repair nested savepoints and receipt cancellation without corrupting publication order.",
+      "rationale": "Void can undo an ancestor write or a committed child. A failed or rewound child must restore receipt identity, balances and surviving order together.",
+      "risk": "Permanent and tentative IDs have different cancellation scopes. A saved image reused as working state only fails on a later rollback. Historical first touches misorder events."
     },
     "source_file": "main.py",
     "compile": null,
@@ -681,58 +735,88 @@
     "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Retain rolled-back receipt IDs.",
-        "find": "\"ids\": receipts.copy()",
-        "replace": "\"ids\": receipts",
+        "description": "Leak receipt changes on rollback.",
+        "find": "balances.copy(), ids.copy()",
+        "replace": "balances.copy(), ids",
+        "case": 1
+      },
+      {
+        "description": "Poison the enclosing frame.",
+        "find": "status, failed = \"rolled\", False\n            elif not stack:",
+        "replace": "status, failed = \"rolled\", failed and bool(stack)\n            elif not stack:",
+        "case": 1
+      },
+      {
+        "description": "Sort by account instead of receipt order.",
+        "find": "for a in touched:",
+        "replace": "for a in sorted(touched):",
+        "case": 1
+      },
+      {
+        "description": "Publish zero net accounts.",
+        "find": "if balances[a] != old.get(a, 0):",
+        "replace": "if a in balances:",
         "case": 2
       },
       {
-        "description": "Poison the parent after a child failure.",
-        "find": "balances = frame[\"before\"]\n                receipts = frame[\"ids\"]",
-        "replace": "if frames and frame[\"failed\"]:\n                    frames[-1][\"failed\"] = True\n                balances = frame[\"before\"]\n                receipts = frame[\"ids\"]",
+        "description": "Reuse previous transactions for first-touch ordering.",
+        "find": " in ids.items() if r not in saved",
+        "replace": " in ids.items()",
         "case": 2
       },
       {
-        "description": "Order child edits before earlier parent changes.",
-        "find": "frames[-1][\"touched\"].update(frame[\"touched\"])",
-        "replace": "frames[-1][\"touched\"] = {**frame[\"touched\"], **frames[-1][\"touched\"]}",
+        "description": "Choose outermost matching frame.",
+        "find": "reversed(range(len(stack)))",
+        "replace": "range(len(stack))",
         "case": 3
       },
       {
-        "description": "Publish accounts whose writes cancel out.",
-        "find": "if balances[account] != old:",
-        "replace": "if account in balances:",
+        "description": "Alias balance snapshot on rewind.",
+        "find": "old.copy(), saved.copy()",
+        "replace": "old, saved.copy()",
+        "case": 3
+      },
+      {
+        "description": "Alias receipt snapshot on rewind.",
+        "find": "old.copy(), saved.copy()",
+        "replace": "old.copy(), saved",
+        "case": 3
+      },
+      {
+        "description": "Leave descendants active on rewind.",
+        "find": "del stack[i + 1:]",
+        "replace": "pass",
+        "case": 3
+      },
+      {
+        "description": "Treat parent receipts as permanent.",
+        "find": "r in stack[0][2]",
+        "replace": "r in stack[-1][2]",
         "case": 4
       },
       {
-        "description": "Rewind to the oldest occurrence of a reused label.",
-        "find": "reversed(range(len(frames)))",
-        "replace": "range(len(frames))",
-        "case": 7
+        "description": "Allow cancellation of permanent receipts.",
+        "find": " or r in stack[0][2]",
+        "replace": "",
+        "case": 4
       },
       {
-        "description": "Make the saved balance image mutable after the first rewind.",
-        "find": "balances = frame[\"before\"].copy()",
-        "replace": "balances = frame[\"before\"]",
-        "case": 6
+        "description": "Allow overdraft on reversal.",
+        "find": "if balances[a] < delta:",
+        "replace": "if False:",
+        "case": 4
       },
       {
-        "description": "Reuse the saved receipt map as working state after rewind.",
-        "find": "receipts = frame[\"ids\"].copy()",
-        "replace": "receipts = frame[\"ids\"]",
-        "case": 6
+        "description": "Ignore prior receipt removal when reusing its ID.",
+        "find": "del ids[r]",
+        "replace": "ids[r] = (a, 0)",
+        "case": 4
       },
       {
-        "description": "Preserve discarded edits in the publication order.",
-        "find": "frame[\"touched\"].clear()",
-        "replace": "pass",
-        "case": 6
-      },
-      {
-        "description": "Leave the failed child active when rewinding its ancestor.",
-        "find": "del frames[index + 1:]",
-        "replace": "pass",
-        "case": 8
+        "description": "Fail to block void after a failed post or reversal.",
+        "find": "(\"begin\", \"post\", \"void\")",
+        "replace": "(\"begin\", \"post\")",
+        "case": 4
       }
     ],
     "limits": {
