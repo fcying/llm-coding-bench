@@ -9,9 +9,9 @@ import (
 )
 
 type job struct {
-	id, key                  string
-	deadline, ready, attempt int
-	retired                  bool
+	id, key           string
+	deadline, attempt int
+	retired           bool
 }
 
 type pool struct {
@@ -34,9 +34,6 @@ func (p *pool) dispatch() {
 			continue
 		}
 		blocked[head.key] = true
-		if head.ready > p.now {
-			continue
-		}
 		p.ticket++
 		fmt.Printf(" S%d:", p.ticket)
 		var batch []*job
@@ -44,7 +41,7 @@ func (p *pool) dispatch() {
 			if j.key != head.key || j.retired {
 				continue
 			}
-			if j.ready > p.now || len(batch) == 3 {
+			if len(batch) == 3 {
 				break
 			}
 			j.attempt++
@@ -108,7 +105,6 @@ func (p *pool) apply(f []string) {
 				item.retired = true
 				fmt.Print(" F", item.id)
 			default:
-				item.ready = p.now + 2
 				fmt.Print(" R", item.id)
 			}
 		}

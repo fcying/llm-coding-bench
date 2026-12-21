@@ -23,10 +23,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class EnvironmentTests(unittest.TestCase):
     def test_missing_tools_stop_before_model_discovery_or_report(self):
-        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), patch.dict(
-                os.environ, {"PATH": "", "BENCH_MODEL": "sample"}, clear=True), patch(
-                "llm_coding_bench.cli.list_models") as discover:
-            for args, missing in (([], ["Docker"]), (["-n"], ["gcc", "go"]),
+        with (tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory),
+              patch.dict(os.environ, {"BENCH_MODEL": "sample"}, clear=True),
+              patch("llm_coding_bench.native.shutil.which", return_value=None),
+              patch("llm_coding_bench.sandbox.subprocess.run", side_effect=FileNotFoundError),
+              patch("llm_coding_bench.workspace._ROOT", Path.cwd() / "tmp"),
+              patch("llm_coding_bench.cli.list_models") as discover):
+            for args, missing in (([], ["Docker CLI not found"]), (["-n"], ["gcc", "go"]),
                                   (["--native", "--language", "go"], ["go"])):
                 with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(main(args), 2)

@@ -190,14 +190,17 @@ class AgentSkillTests(unittest.TestCase):
         self.assertIsNone(result["environment"]["docker"])
 
     def test_unavailable_tools_stop_before_session(self):
-        for args, missing in ((["-n"], ["gcc", "go"]), (["--native"], ["gcc", "go"]), ([], ["Docker"])):
-            with self.subTest(args=args):
-                env = dict(os.environ, PATH="")
-                result = subprocess.run([sys.executable, str(SCRIPT), *args], check=False, env=env, capture_output=True, timeout=10)
-                self.assertNotEqual(result.returncode, 0)
-                for name in missing:
-                    self.assertIn(name, result.stderr.decode())
-                self.assertFalse(Path("results").exists())
+        # Windows can find docker.exe in system directories even with an empty PATH.
+        with (patch("llm_coding_bench.native.shutil.which", return_value=None),
+              patch("llm_coding_bench.sandbox.subprocess.run", side_effect=FileNotFoundError),
+              patch("llm_coding_bench.workspace._ROOT", Path.cwd() / "tmp")):
+            for args, missing in ((["-n"], ["gcc", "go"]), (["--native"], ["gcc", "go"]), ([], ["Docker CLI not found"])):
+                with self.subTest(args=args), patch.object(sys, "argv", [str(SCRIPT), *args]):
+                    with self.assertRaisesRegex(SystemExit, "Agent benchmark error:") as error:
+                        self.helper_main()
+                    for name in missing:
+                        self.assertIn(name, str(error.exception))
+                    self.assertFalse(Path("results").exists())
 
     @unittest.skipUnless(os.environ.get("LCB_DOCKER_INTEGRATION") == "1", "Requires real Docker")
     def test_coding_answers_run_through_docker(self):

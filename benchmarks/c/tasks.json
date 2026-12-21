@@ -268,12 +268,12 @@
   },
   {
     "id": "c-file-extent",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "language": "C",
     "category": "bugfix",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Repair this C11 range resolver for independent requests against fixed-size files. Input is 0..128 well-formed LF-terminated lines MODE SIZE OFFSET COUNT UNIT with single spaces. MODE is R or W. SIZE, COUNT and the magnitude of OFFSET are decimal integers in 0..18446744073709551615. UNIT is 1..65536. Only OFFSET can be negative. No leading zeros or plus signs; zero is written 0.\n\nStart at OFFSET bytes from the beginning if nonnegative, otherwise at SIZE + OFFSET. Require start in [0,SIZE] even for zero transfer. Request COUNT * UNIT bytes. Reads clip to the remaining bytes (including any partial final unit). Writes must fit completely. Treat all arithmetic mathematically, even for requests larger than the largest file. Print RANGE for invalid starts and writes that do not fit; otherwise OK START ACTUAL with byte positions/counts in canonical decimal and single spaces.\n\nUse only the C standard library. Read stdin and write only the specified output to stdout, terminating each output line with LF. Return the complete source file as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <stdlib.h>\n\ntypedef unsigned long long Size;\n\nstatic void resolve(char mode, Size size, const char *offset, Size count, Size unit) {\n    int relative = offset[0] == '-';\n    Size distance = strtoull(offset + relative, NULL, 10);\n    if (distance >= size) {\n        puts(\"RANGE\");\n        return;\n    }\n    Size start = relative ? size - distance : distance;\n    Size available = size - start;\n    Size actual = count * unit;\n    if (start + actual > size) {\n        if (mode == 'W') {\n            puts(\"RANGE\");\n            return;\n        }\n        actual = available;\n    }\n    printf(\"OK %llu %llu\\n\", start, actual);\n}\n\nint main(void) {\n    char mode, offset[22];\n    Size size, count, unit;\n    while (scanf(\" %c%llu%21s%llu%llu\", &mode, &size, offset, &count, &unit) == 5)\n        resolve(mode, size, offset, count, unit);\n    return 0;\n}\n",
+    "prompt": "Repair this C11 program. stdin: 0..128 independent LF-terminated lines MODE SIZE OFFSET COUNT UNIT (single spaces). MODE is R or W. Decimal SIZE, |OFFSET| and COUNT are 0..18446744073709551615; UNIT is decimal 1..65536. Only OFFSET may be negative. No plus signs or leading zeros; zero is 0.\n\nUse mathematical byte counts. START = OFFSET if nonnegative, else SIZE + OFFSET. Require 0 <= START <= SIZE even if COUNT=0. AVAILABLE = SIZE - START. For R, ACTUAL = min(COUNT*UNIT, AVAILABLE), including partial units. For W, ACTUAL = COUNT*UNIT and must fit in AVAILABLE.\n\nPrint RANGE for invalid START or oversized writes, else OK START ACTUAL (single spaces, canonical decimal). Use only the C standard library. Write only these lines to stdout, each ending in LF. Return complete source as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <stdlib.h>\n\ntypedef unsigned long long Size;\n\nstatic void resolve(char mode, Size size, const char *offset, Size count, Size unit) {\n    int relative = offset[0] == '-';\n    Size distance = strtoull(offset + relative, NULL, 10);\n    if (distance >= size) {\n        puts(\"RANGE\");\n        return;\n    }\n    Size start = relative ? size - distance : distance;\n    Size available = size - start;\n    Size actual = count * unit;\n    if (start + actual > size) {\n        if (mode == 'W') {\n            puts(\"RANGE\");\n            return;\n        }\n        actual = available;\n    }\n    printf(\"OK %llu %llu\\n\", start, actual);\n}\n\nint main(void) {\n    char mode, offset[22];\n    Size size, count, unit;\n    while (scanf(\" %c%llu%21s%llu%llu\", &mode, &size, offset, &count, &unit) == 5)\n        resolve(mode, size, offset, count, unit);\n    return 0;\n}\n",
     "design": {
       "skills": "Full-width offset magnitudes, checked scaling and byte-accurate clipping.",
       "rationale": "The starting position can be representable even when neither the requested byte count nor the exclusive end fits in 64 bits.",
@@ -581,131 +581,150 @@
     }
   },
   {
-    "id": "c-fence-retry",
-    "version": "3.0.0",
+    "id": "c-diagnose-range-remap",
+    "version": "1.0.0",
     "language": "C",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "diagnosis",
-    "prompt": "Diagnose a single-threaded C11 display job, initially {7,-1}. Handles 0..7 alone start live, all distinct. Open creates a trace; duplicate adds a handle to the same object. Both take the lowest vacant number. Release closes a number's current occupant. Append uses a recorded number, writing to its current trace or failing if none.\n\nThe job owns fence 7 until OK and may cache an unsubmitted duplicate. queue takes ownership on entry without type checks. On AGAIN it holds the handle until reap closes it; on OK until worker finish closes it. Only listed operations occur.\n\ntypedef struct { int fence, staged; } Job;\nenum { OK, AGAIN };\nint ready(void), duplicate(int), queue(int);\nvoid service(void), release(int);\n\nstatic int send(int *slot) {\n    if (!ready()) return AGAIN;\n    int fd = *slot;\n    *slot = -1;\n    return queue(fd);\n}\n\nint attempt(Job *j) {\n    if (j->staged < 0) j->staged = duplicate(j->fence);\n    Job next = *j;\n    int rc = send(&next.staged);\n    service();\n    if (rc == OK) {\n        release(next.fence);\n        next.fence = -1;\n        *j = next;\n    }\n    return rc;\n}\n\nFour attempts on that job, then final actions (service actions left to right):\n1 ready=0; service: open A\n2 ready=1, queue returns AGAIN; service: close A, open B\n3 ready=0; service: reap, duplicate B as C, append via B succeeds\n4 ready=1, queue returns OK; service: close B, open D\n5 worker finish, open E, open F, append via C's recorded number\n\nReturn only a JSON object: root_cause (one ID), evidence (all and only true checkpoint IDs, array in any order without duplicates), impact (one ID). Use string IDs.\n\nRoot cause:\nR1: Not-ready drops the cached duplicate before the first queue call.\nR2: Success cleanup closes the worker's accepted handle.\nR3: Closing B also closes C, invalidating a correctly queued fence.\nR4: Committing only on OK loses an ownership transfer on one AGAIN path.\n\nEvidence:\nE1: A gets 9 and the first return leaves a live duplicate cached.\nE2: Both staged fields are -1 just after send in attempt 2.\nE3: At return 2, the job caches a number still live but owned by queue.\nE4: The append in service 3 targets the object accepted in attempt 4.\nE5: D gets 7 because the original fence has closed before service 4.\nE6: Worker finish closes the last handle to the fence object.\nE7: E takes the original fence number.\n\nImpact of final append:\nI1: Writes to F.\nI2: Writes to E.\nI3: Fails on a vacant number.\nI4: Writes to D.",
+    "prompt": "Diagnose this C11 extent map. put(l,h,p) replaces [l,h): logical byte x there must map to physical byte p+x-l. All other mappings must survive. A read [a,b) calls get for each byte in increasing order. Each trace starts empty. All inputs satisfy 0 <= l < h <= 16, 0 <= p <= 99.\n\ntypedef struct { int lo, hi, p; } Run;\nstatic Run map[16];\nstatic int n;\n\nvoid put(int l, int h, int p) {\n    Run out[16];\n    int m = 0;\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.hi <= l || h <= r.lo) out[m++] = r;\n        else {\n            if (r.lo < l) out[m++] = (Run){r.lo, l, r.p};\n            if (h < r.hi) out[m++] = (Run){h, r.hi, r.p + h - l};\n        }\n    }\n    out[m++] = (Run){l, h, p};\n    for (int i = 0; i < m; ++i) map[i] = out[i];\n    n = m;\n}\n\nint get(int x) {\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.lo <= x && x < r.hi) return r.p + x - r.lo;\n    }\n    return -1;\n}\n\nObserved reads after the listed puts:\nA: put(2,10,40); put(10,13,80); put(6,8,20); read [7,11) -> 21 42 43 80\nB: put(1,5,10); put(5,12,60); put(3,7,30); read [2,9) -> 11 30 31 32 33 64 65\n\nReturn only a JSON object with string IDs: root_cause (one ID explaining both failures), evidence (array of all and only true statements, any order, no duplicates), impact (one ID).\n\nRoot cause:\nR1: Touching runs are treated as overlapping.\nR2: Right fragments advance p by the replacement length instead of the distance from the old run start to h.\nR3: Left fragments inherit the replacement's p.\nR4: Lookup treats the upper bound as inclusive.\n\nEvidence:\nE1: Just before A's final put, get(8) is 46.\nE2: A's second put enters the overlap branch for [2,10).\nE3: After A, get(4) equals get(8).\nE4: B's last put leaves a run [1,3) with p=10.\nE5: B's read should end with 63 64 under the contract.\nE6: Each read first deviates at the final put's h.\n\nImpact: Continue A with put(7,9,90). What does this code read at [6,11)?\nI1: 20 90 91 43 80\nI2: 20 90 91 47 80\nI3: 20 90 91 44 80\nI4: 20 90 91 42 80",
     "design": {
-      "skills": "Deferred close, value-copy rollback and independent aliases to a recycled handle's object.",
-      "rationale": "An invalid cache entry can still be live. Reap and duplicate change the object behind it before the next send.",
-      "risk": "A=9; the consuming AGAIN leaves 8 in the original job, -1 in next. B=9; C=8 aliases B after reap. D reuses 9 before success cleanup closes 7. Finish frees 8, so E=7, F=8."
+      "skills": "Half-open overlap, source displacement and propagation through successive splits.",
+      "rationale": "An interior replacement and a replacement crossing two runs shift the surviving right fragment in opposite directions. A further cut compounds the first error.",
+      "risk": "Track physical origins, not just logical endpoints. Compare per-byte mappings before and after each put; adjacency must preserve both origins."
     },
     "diagnosis": {
       "answer": {
-        "root_cause": "R4",
+        "root_cause": "R2",
         "evidence": [
           "E1",
           "E3",
           "E4",
-          "E7"
+          "E6"
         ],
-        "impact": "I1"
+        "impact": "I3"
       },
       "faulty_answers": [
+        {
+          "root_cause": "R1",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3"
+        },
         {
           "root_cause": "R3",
           "evidence": [
             "E1",
             "E3",
             "E4",
-            "E7"
-          ],
-          "impact": "I1"
-        },
-        {
-          "root_cause": "R4",
-          "evidence": [
-            "E1",
-            "E3",
-            "E4",
-            "E7"
-          ],
-          "impact": "I2"
-        },
-        {
-          "root_cause": "R4",
-          "evidence": [
-            "E1",
-            "E3",
-            "E4",
-            "E7"
+            "E6"
           ],
           "impact": "I3"
         },
         {
           "root_cause": "R4",
           "evidence": [
+            "E1",
             "E3",
             "E4",
-            "E7"
+            "E6"
           ],
-          "impact": "I1"
+          "impact": "I3"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
           "evidence": [
             "E1",
+            "E3",
             "E4",
-            "E7"
+            "E6"
           ],
           "impact": "I1"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
           "evidence": [
             "E1",
             "E3",
-            "E7"
+            "E4",
+            "E6"
           ],
-          "impact": "I1"
+          "impact": "I2"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
           "evidence": [
             "E1",
             "E3",
-            "E4"
+            "E4",
+            "E6"
           ],
-          "impact": "I1"
+          "impact": "I4"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
+          "evidence": [
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3"
+        },
+        {
+          "root_cause": "R2",
           "evidence": [
             "E1",
             "E2",
             "E3",
             "E4",
-            "E7"
+            "E6"
           ],
-          "impact": "I1"
+          "impact": "I3"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3"
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E6"
+          ],
+          "impact": "I3"
+        },
+        {
+          "root_cause": "R2",
           "evidence": [
             "E1",
             "E3",
             "E4",
             "E5",
-            "E7"
+            "E6"
           ],
-          "impact": "I1"
+          "impact": "I3"
         },
         {
-          "root_cause": "R4",
+          "root_cause": "R2",
           "evidence": [
             "E1",
             "E3",
-            "E4",
-            "E6",
-            "E7"
+            "E4"
           ],
-          "impact": "I1"
+          "impact": "I3"
         }
       ],
-      "explanation": "Attempt 1 caches 8, so A gets 9. Attempt 2 transfers and closes 8 but invalidates only the local copy. B gets 8, C gets 9. Attempt 3 still appends to B; attempt 4 hands B to the worker. D takes 9 while the job still owns 7. Success closes 7, finish closes 8; E then takes 7 and F takes 8. B's recorded number now targets F."
+      "explanation": "A initially maps 8,9 to 46,47. The cut leaves [2,6) at 40 and writes 20,21 at 6,7. The right run starts at 40+(8-6)=42 instead of 40+(8-2)=46, so 8 aliases 4 and the read is 21 42 43 80 instead of 21 46 47 80. [10,13) only touches [2,10) and stays disjoint from the cut. B keeps [1,3) at 10 and writes 30..33 at 3..6. Its right run starts at 60+(7-3)=64 instead of 60+(7-5)=62, so 7,8 read 64,65 instead of 62,63. Both errors start at h. Touching runs bypass clipping, left origins are unchanged and get excludes hi. Continuing A, 6 retains 20, 7,8 become 90,91, and 9 now reads 42+(9-7)=44 rather than the required 47. Byte 10 still reads 80."
     },
     "limits": {
       "output_bytes": 4096
@@ -824,50 +843,42 @@
   },
   {
     "id": "c-review-draining-slot",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "language": "C",
     "category": "review",
     "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this single-threaded C11 manager. Two initially vacant slots (0,1); change takes valid indices and positive keys. OPEN uses a fresh key and requires vacancy; starts active, unpinned. Otherwise require the current key: PIN while active (up to 3), PUT releases one existing pin, RETIRE active to draining, RESUME draining to active. Preserve pins across state changes. Rejections change nothing.\n\nReady means draining without pins. pump must complete exactly the retirements ready at entry and not subsequently canceled, in index order. RESUME cancels; another RETIRE is new even with the same key. Completion vacates the slot then calls completed once with its old key. Callbacks may call change synchronously on either slot; new work waits for the next pump. No other reentry.\n\nEach case starts at the first pump. Both slots are ready unless stated otherwise. Only the callback for slot 0 makes changes, in the stated order, using current keys except where noted. Later pumps have inert callbacks.\n\nSelect every real contract violation listed. Return only {\"selected_ids\":[\"ID\"]} as JSON with distinct IDs in any order.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready, batch;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (op == RESUME) batch &= ~(1u << i);\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    batch = ready;\n    unsigned work = batch;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(work & ready & (1u << i))) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nCandidates:\nA: RESUME, PIN, RETIRE on slot 1 can result in completion with an outstanding pin.\nB: If only 0 is ready, PUT of draining slot 1's last pin can lose that retirement forever.\nC: RESUME alone on slot 1 can still let this pump complete it.\nD: OPEN then RETIRE on slot 0 can leave its new retirement lost forever.\nE: RESUME then RETIRE on slot 1 can cause a callback with key zero on the next pump.\nF: RESUME then RETIRE on slot 1 can complete the new retirement in this pump.\nG: OPEN then PIN on slot 0 can let a PUT with its old key consume the new pin.\nH: OPEN, RETIRE, RESUME, RETIRE on slot 0 can lose its last retirement forever.",
+    "prompt": "Review this single-threaded C11 manager. Slots 0 and 1 start vacant. change uses valid indices and positive keys. OPEN needs vacancy and a fresh key; it starts active with no pins. Other operations require the current key. PIN while active (max 3), PUT releases one pin if held. RETIRE switches active to draining; RESUME does the reverse. Both preserve pins. Rejected calls change nothing.\n\nReady means draining with no pins. pump must complete exactly the retirements ready at entry unless canceled, in slot order. RESUME cancels; a later RETIRE is new even with the same key. Completion vacates the slot then calls completed once with its old key. Callbacks may call change synchronously; new work waits for the next pump. No other reentry.\n\nEach case starts with both slots ready at pump 1 unless noted. Slot 0's callback in pump 1 makes the listed changes in order with current keys (fresh for OPEN). No other callback makes changes. Pumps continue without further changes.\n\nSelect all listed violations that occur. Return only {\"selected_ids\":[\"ID\"]} as JSON with distinct IDs in any order.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready, batch;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (op == RESUME) batch &= ~(1u << i);\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    batch = ready;\n    unsigned work = batch;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(work & ready & (1u << i))) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nCandidates:\nA: RESUME, PIN, RETIRE on 1: pump 1 completes 1 despite its pin.\nB: If 1 starts draining with one pin, PUT on 1 makes all pumps miss its retirement.\nC: OPEN, RETIRE, RESUME, RETIRE on 0: all pumps miss the last retirement.\nD: OPEN, RETIRE on 0: all pumps miss the new retirement.\nE: RESUME, RETIRE on 1: pump 2 calls completed(1, 0).\nF: Same changes as E: pump 1 completes the new retirement of 1.",
     "design": {
       "skills": "Reentrant cancellation and mismatched selection, eligibility and cleanup masks.",
       "rationale": "A callback can change both readiness and ownership of batch cleanup. Two paths that produce a ready replacement have different outcomes.",
-      "risk": "D: batch still clears bit 0; H: RESUME removes it from cleanup. F/E: work and ready include bit 1 but batch no longer clears it, yielding an early completion and a phantom one. A/C lack ready; B lacks batch bit 1. G fails key check."
+      "risk": "A: the pin clears readiness. B: bit 1 was absent from work and batch, so pump 2 gets it. C: RESUME removes bit 0 from batch, preserving the last retirement for pump 2. D: no RESUME, so stale batch cleanup erases the new ready bit forever. E/F: RESUME clears batch bit 1 but not work; RETIRE restores ready. Pump 1 completes the new retirement early and leaves its ready bit set on a vacant slot, so pump 2 reports key zero."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "RESUME, PIN, RETIRE on slot 1 can result in completion with an outstanding pin."
+          "description": "RESUME, PIN, RETIRE on 1: pump 1 completes 1 despite its pin."
         },
         {
           "id": "B",
-          "description": "If only 0 is ready, PUT of draining slot 1's last pin can lose that retirement forever."
+          "description": "If 1 starts draining with one pin, PUT on 1 makes all pumps miss its retirement."
         },
         {
           "id": "C",
-          "description": "RESUME alone on slot 1 can still let this pump complete it."
+          "description": "OPEN, RETIRE, RESUME, RETIRE on 0: all pumps miss the last retirement."
         },
         {
           "id": "D",
-          "description": "OPEN then RETIRE on slot 0 can leave its new retirement lost forever."
+          "description": "OPEN, RETIRE on 0: all pumps miss the new retirement."
         },
         {
           "id": "E",
-          "description": "RESUME then RETIRE on slot 1 can cause a callback with key zero on the next pump."
+          "description": "RESUME, RETIRE on 1: pump 2 calls completed(1, 0)."
         },
         {
           "id": "F",
-          "description": "RESUME then RETIRE on slot 1 can complete the new retirement in this pump."
-        },
-        {
-          "id": "G",
-          "description": "OPEN then PIN on slot 0 can let a PUT with its old key consume the new pin."
-        },
-        {
-          "id": "H",
-          "description": "OPEN, RETIRE, RESUME, RETIRE on slot 0 can lose its last retirement forever."
+          "description": "Same changes as E: pump 1 completes the new retirement of 1."
         }
       ],
       "answer_ids": [
@@ -921,22 +932,6 @@
           "selected_ids": [
             "D",
             "E"
-          ]
-        },
-        {
-          "selected_ids": [
-            "D",
-            "E",
-            "F",
-            "G"
-          ]
-        },
-        {
-          "selected_ids": [
-            "D",
-            "E",
-            "F",
-            "H"
           ]
         }
       ]

@@ -1,6 +1,8 @@
 # llm-coding-bench
 
-Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 7.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. The v7 suite keeps the four smoke task IDs and the v6 category and difficulty counts, but changes individual contracts and tests. Do not combine v6 and v7 scores.
+Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 7.1.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. Do not combine 7.0 and 7.1 scores.
+
+Version 7.1 replaces `go-review-routes` with `go-review-build-cache` and `c-fence-retry` with `c-diagnose-range-remap`. It simplifies seven tasks and adds prerequisite handling to `tool-change-gate`. The other 30 tasks, including all four smoke tasks, are unchanged. Category and difficulty counts are unchanged.
 
 ## Quick start
 

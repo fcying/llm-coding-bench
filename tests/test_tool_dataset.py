@@ -51,6 +51,18 @@ def schedules(steps, done=frozenset()):
                 yield [list(batch), *rest]
 
 
+def closure(roots, dependencies):
+    reached = set(roots)
+    pending = list(reached)
+    while pending:
+        node = pending.pop()
+        for target in dependencies.get(node, []):
+            if target not in reached:
+                reached.add(target)
+                pending.append(target)
+    return reached
+
+
 class ToolDatasetTests(unittest.TestCase):
     def test_schemas_and_call_dependencies(self):
         scenarios = [task["tool"]["scenario"] for task in TASKS]
@@ -109,6 +121,64 @@ class ToolDatasetTests(unittest.TestCase):
                     for options in product(*variants):
                         self.assert_valid(task, path, dict(zip(steps, options)))
         self.assertTrue(flexible_batching, "No task exercises independent optional batching")
+
+    def test_change_gate_propagates_required_and_advisory_paths_separately(self):
+        task = next(t for t in TASKS if t["id"] == "tool-change-gate")
+        tool = task["tool"]
+        steps = {step["id"]: step for step in tool["fixtures"]}
+        diff = steps["diff"]["result"]
+        policy = steps["rules"]["result"]
+        selected, required = set(), set()
+        for change in diff["files"]:
+            for path in {change["path"], change.get("old_path", change["path"])}:
+                modes = {r["suite"]: r["mode"] for r in policy["rules"] if path.startswith(r["prefix"])}
+                selected.update(s for s, mode in modes.items() if mode != "skip")
+                required.update(s for s, mode in modes.items() if mode == "required")
+        checks = steps["checks"]
+        suites = closure(selected, policy["prerequisites"])
+        mandatory = closure(required, policy["prerequisites"])
+        self.assertEqual(checks["arguments"], {"commit": diff["head"], "suites": sorted(suites)})
+        attempts = sorted(checks["result"]["attempts"], key=lambda row: row["attempt"])
+        exits = {row["suite"]: row["exit_code"] for row in attempts}
+        self.assertEqual(exits.keys(), suites)
+        failed = {s for s in suites if exits[s] != 0}
+        blocking = failed & mandatory
+        self.assertEqual(tool["finish"], {"head": diff["head"], "failed": sorted(failed),
+                                          "blocking": sorted(blocking), "mergeable": not blocking})
+        # A direct-only batch and a batch without advisory prerequisites are both incomplete.
+        for incomplete in (selected, selected | mandatory):
+            args = dict(checks["arguments"], suites=sorted(incomplete))
+            result, _ = replay(task, tool["reference_transcript"], tool["finish"],
+                               {"checks": dict(checks, arguments=args)})
+            self.assertEqual(result["reason"], "unexpected_tool_call")
+
+    def test_rebase_uses_lexicographically_first_valid_order_at_each_snapshot(self):
+        tool = next(t["tool"] for t in TASKS if t["id"] == "tool-rebase-ci")
+        steps = {step["id"]: step for step in tool["fixtures"]}
+        current = steps["conflict"]["result"]["error"]["current_snapshot"]
+        for key in ("refresh", "regraph"):
+            self.assertEqual(steps[key]["arguments"]["snapshot"], current)
+        for file_id, graph_id, write_id in (("file", "graph", "conflict"), ("refresh", "regraph", "retry")):
+            config = steps[file_id]["result"]
+            graph = steps[graph_id]["result"]
+            runtime = {p["name"]: p["runtime"] for p in graph["packages"]}
+            roots = set(config["pinned"])
+            for package in graph["packages"]:
+                if not package["disabled"] and closure([package["name"]], runtime).intersection(graph["changed"]):
+                    roots.add(package["job"])
+            needs = config["needs"]
+            jobs = closure(roots, needs)
+            # Enumerate the small fixture instead of reproducing the ready-queue algorithm.
+            order = next(seq for seq in permutations(sorted(jobs))
+                         if all(seq.index(dep) < seq.index(job) for job in jobs for dep in needs.get(job, [])))
+            write = steps[write_id]["arguments"]
+            self.assertEqual(write["version"], config["version"])
+            self.assertEqual(write["jobs"], list(order))
+        replaced = set(steps["refresh"]["result"]["generated"])
+        written = steps["retry"]["arguments"]["jobs"]
+        self.assertEqual(tool["finish"]["jobs"], written)
+        self.assertEqual(tool["finish"]["added"], sorted(set(written) - replaced))
+        self.assertEqual(tool["finish"]["removed"], sorted(replaced - set(written)))
 
     def test_invalid_calls_and_missing_dependencies(self):
         for task in TASKS:

@@ -11,8 +11,7 @@ def replay(commands):
         if op == "balance":
             status = balances.get(args[0], 0)
         elif op == "rewind":
-            for i in reversed(range(len(stack))):
-                label, old, saved = stack[i]
+            for i, (label, old, saved) in enumerate(stack):
                 if label == args[0]:
                     del stack[i + 1:]
                     balances, ids = old.copy(), saved.copy()

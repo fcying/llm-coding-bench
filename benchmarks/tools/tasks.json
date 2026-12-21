@@ -120,60 +120,459 @@
   },
   {
     "id": "tool-change-gate",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "hard",
     "kind": "tool",
-    "prompt": "Check pull request 73. Fetch its diff and CI rules together in one assistant message to capture one live snapshot. Treat both sides of renames as changed paths. For each (path, suite) use the last rule whose prefix matches that path for that suite; no match means skip. Include every suite selected as advisory or required by any path. A suite is required if any path requires it. Run one batch on the returned head, listing unique suite IDs sorted ascending. Retry records may arrive out of order: only the highest attempt number per suite counts; nonzero exit means failure. Return only a JSON object with head (string), failed (all failing suite IDs), blocking (required failures) and mergeable (boolean: no blockers). Sort both arrays ascending. No other calls, keys or prose.",
+    "prompt": "Check PR 73. Fetch its diff and rules in one assistant message for a consistent snapshot. Count both paths of a rename. For each (path, suite), the last matching prefix rule for that suite wins (default skip). Skip cancels only that path's selection. Combine selections across paths, then include all transitive prerequisites. A required suite requires its prerequisites; advisory suites bring theirs in as advisory. Required wins over advisory from any source. Run one batch on the returned head with unique suite IDs sorted ascending. For each suite only the highest attempt counts, regardless of arrival order; nonzero exit means failure. Return only a JSON object with head (string), failed (all failing suite IDs), blocking (required failures) and mergeable (boolean: no blockers). Sort both arrays ascending. No other calls, keys or prose.",
     "design": {
-      "skills": "Join a live diff and policy, resolve per-path overrides, aggregate requirements and reconcile retries.",
-      "rationale": "The old path of a rename retains a requirement downgraded at the new path. A generated file has separate exclusions.",
-      "risk": "Applying overrides globally drops a needed suite; stale attempts and advisory failures distort the blocking set."
+      "skills": "Resolve path-local policy, propagate required and advisory checks through a DAG and reconcile retries.",
+      "rationale": "The old path keeps types required. Its dependency on schema promotes an advisory selection shared with ui, then pulls in lint despite a path-local skip.",
+      "risk": "A one-level expansion misses lint. Treating all prerequisites as required incorrectly blocks on visual. An obsolete timeout must not block on core."
     },
     "tool": {
       "scenario": "dependencies",
       "schemas": [
-        {"type": "function", "function": {"name": "changed_files", "description": "Read the current PR head and repository-relative paths in its diff.", "parameters": {"type": "object", "properties": {"pr": {"type": "integer", "minimum": 1}}, "required": ["pr"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "suite_rules", "description": "Read path prefixes, suite IDs and merge requirements for a PR.", "parameters": {"type": "object", "properties": {"pr": {"type": "integer", "minimum": 1}}, "required": ["pr"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "run_suites", "description": "Run a simulated CI batch on an exact commit and return attempt records including automatic retries.", "parameters": {"type": "object", "properties": {"commit": {"type": "string"}, "suites": {"type": "array", "items": {"type": "string"}}}, "required": ["commit", "suites"], "additionalProperties": false}}}
+        {
+          "type": "function",
+          "function": {
+            "name": "changed_files",
+            "description": "Read the current PR head and repository-relative paths in its diff.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "pr": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "pr"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "suite_rules",
+            "description": "Read ordered path rules and prerequisites (suite ID to direct prerequisite IDs, missing means none; acyclic) for a PR.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "pr": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "pr"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "run_suites",
+            "description": "Run a simulated CI batch on an exact commit and return attempt records including automatic retries.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "commit": {
+                  "type": "string"
+                },
+                "suites": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "commit",
+                "suites"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
       ],
       "max_calls": 3,
       "fixtures": [
-        {"id": "diff", "name": "changed_files", "arguments": {"pr": 73}, "result": {"head": "6e81a0b", "files": [{"status": "renamed", "old_path": "src/web/date.ts", "path": "src/core/date.ts"}, {"status": "modified", "path": "src/core/generated/types.ts"}]}, "requires": [], "parallel": "snapshot"},
         {
-          "id": "rules", "name": "suite_rules", "arguments": {"pr": 73},
-          "result": {"rules": [
-            {"prefix": "src/", "suite": "types", "mode": "required"},
-            {"prefix": "src/web/", "suite": "ui", "mode": "advisory"},
-            {"prefix": "src/core/", "suite": "types", "mode": "advisory"},
-            {"prefix": "src/core/", "suite": "core", "mode": "required"},
-            {"prefix": "src/core/generated/", "suite": "core", "mode": "skip"},
-            {"prefix": "src/core/generated/", "suite": "schema", "mode": "required"},
-            {"prefix": "docs/", "suite": "links", "mode": "required"}
-          ]}, "requires": [], "parallel": "snapshot"
+          "id": "diff",
+          "name": "changed_files",
+          "arguments": {
+            "pr": 73
+          },
+          "result": {
+            "head": "6e81a0b",
+            "files": [
+              {
+                "status": "renamed",
+                "old_path": "src/web/date.ts",
+                "path": "src/core/date.ts"
+              },
+              {
+                "status": "modified",
+                "path": "src/core/generated/types.ts"
+              }
+            ]
+          },
+          "requires": [],
+          "parallel": "snapshot"
         },
         {
-          "id": "checks", "name": "run_suites", "arguments": {"commit": "6e81a0b", "suites": ["core", "schema", "types", "ui"]},
-          "result": {"attempts": [
-            {"suite": "core", "attempt": 2, "exit_code": 0},
-            {"suite": "ui", "attempt": 1, "exit_code": 1},
-            {"suite": "schema", "attempt": 1, "exit_code": 0},
-            {"suite": "types", "attempt": 1, "exit_code": 2},
-            {"suite": "core", "attempt": 1, "exit_code": 124}
-          ]}, "requires": ["diff", "rules"]
+          "id": "rules",
+          "name": "suite_rules",
+          "arguments": {
+            "pr": 73
+          },
+          "result": {
+            "rules": [
+              {
+                "prefix": "src/",
+                "suite": "types",
+                "mode": "required"
+              },
+              {
+                "prefix": "src/web/",
+                "suite": "ui",
+                "mode": "advisory"
+              },
+              {
+                "prefix": "src/core/",
+                "suite": "types",
+                "mode": "advisory"
+              },
+              {
+                "prefix": "src/core/",
+                "suite": "core",
+                "mode": "required"
+              },
+              {
+                "prefix": "src/core/generated/",
+                "suite": "core",
+                "mode": "skip"
+              },
+              {
+                "prefix": "src/core/",
+                "suite": "schema",
+                "mode": "advisory"
+              },
+              {
+                "prefix": "src/core/generated/",
+                "suite": "lint",
+                "mode": "skip"
+              },
+              {
+                "prefix": "docs/",
+                "suite": "ui",
+                "mode": "required"
+              }
+            ],
+            "prerequisites": {
+              "ui": [
+                "schema",
+                "visual"
+              ],
+              "types": [
+                "schema"
+              ],
+              "schema": [
+                "lint"
+              ]
+            }
+          },
+          "requires": [],
+          "parallel": "snapshot"
+        },
+        {
+          "id": "checks",
+          "name": "run_suites",
+          "arguments": {
+            "commit": "6e81a0b",
+            "suites": [
+              "core",
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ]
+          },
+          "result": {
+            "attempts": [
+              {
+                "suite": "core",
+                "attempt": 2,
+                "exit_code": 0
+              },
+              {
+                "suite": "ui",
+                "attempt": 1,
+                "exit_code": 1
+              },
+              {
+                "suite": "schema",
+                "attempt": 1,
+                "exit_code": 1
+              },
+              {
+                "suite": "types",
+                "attempt": 1,
+                "exit_code": 2
+              },
+              {
+                "suite": "core",
+                "attempt": 1,
+                "exit_code": 124
+              },
+              {
+                "suite": "lint",
+                "attempt": 1,
+                "exit_code": 1
+              },
+              {
+                "suite": "visual",
+                "attempt": 1,
+                "exit_code": 2
+              }
+            ]
+          },
+          "requires": [
+            "diff",
+            "rules"
+          ]
         }
       ],
-      "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false},
-      "reference_transcript": [["diff", "rules"], ["checks"]],
+      "finish": {
+        "head": "6e81a0b",
+        "failed": [
+          "lint",
+          "schema",
+          "types",
+          "ui",
+          "visual"
+        ],
+        "blocking": [
+          "lint",
+          "schema",
+          "types"
+        ],
+        "mergeable": false
+      },
+      "reference_transcript": [
+        [
+          "diff",
+          "rules"
+        ],
+        [
+          "checks"
+        ]
+      ],
       "faulty_transcripts": [
-        {"rounds": [["diff"], ["rules"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false}, "description": "Combine a diff and policy from separate live snapshots."},
-        {"rounds": [["diff", "rules", "checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": ["types"], "mergeable": false}, "description": "Launch a batch before its commit and suite set are known."},
-        {"rounds": [["rules", "diff"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["types", "ui"], "blocking": [], "mergeable": true}, "description": "Apply the downgrade at the new path to both sides of the rename."},
-        {"rounds": [["diff", "rules"], ["checks"]], "finish": {"head": "6e81a0b", "failed": ["core", "types", "ui"], "blocking": ["core", "types"], "mergeable": false}, "description": "Count a superseded timeout as the final core status."}
+        {
+          "rounds": [
+            [
+              "diff"
+            ],
+            [
+              "rules"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "lint",
+              "schema",
+              "types"
+            ],
+            "mergeable": false
+          },
+          "description": "Combine a diff and policy from separate live snapshots."
+        },
+        {
+          "rounds": [
+            [
+              "diff",
+              "rules",
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "lint",
+              "schema",
+              "types"
+            ],
+            "mergeable": false
+          },
+          "description": "Launch a batch before its commit and suite set are known."
+        },
+        {
+          "rounds": [
+            [
+              "rules",
+              "diff"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [],
+            "mergeable": true
+          },
+          "description": "Apply the downgrade at the new path to both sides of the rename."
+        },
+        {
+          "rounds": [
+            [
+              "diff",
+              "rules"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "core",
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "core",
+              "lint",
+              "schema",
+              "types"
+            ],
+            "mergeable": false
+          },
+          "description": "Count a superseded timeout as the final core status."
+        },
+        {
+          "rounds": [
+            [
+              "diff",
+              "rules"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "types"
+            ],
+            "mergeable": false
+          },
+          "description": "Stop at direct path selections when deciding which failures block."
+        },
+        {
+          "rounds": [
+            [
+              "diff",
+              "rules"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "lint",
+              "schema",
+              "types",
+              "visual"
+            ],
+            "mergeable": false
+          },
+          "description": "Promote a prerequisite reached only from advisory ui."
+        },
+        {
+          "rounds": [
+            [
+              "diff",
+              "rules"
+            ],
+            [
+              "checks"
+            ]
+          ],
+          "finish": {
+            "head": "6e81a0b",
+            "failed": [
+              "lint",
+              "schema",
+              "types",
+              "ui",
+              "visual"
+            ],
+            "blocking": [
+              "schema",
+              "types"
+            ],
+            "mergeable": false
+          },
+          "description": "Fail to propagate the promotion of schema to lint."
+        }
       ]
     },
-    "limits": {"output_bytes": 4096}
+    "limits": {
+      "output_bytes": 4096
+    }
   },
   {
     "id": "tool-config-resolution",
@@ -382,12 +781,12 @@
   },
   {
     "id": "tool-rebase-ci",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Refresh generated in .ci/affected.json at ws-41. Read the file and package graph in either order or together. Start with changed packages; follow reverse runtime edges transitively, even through disabled packages. Select jobs of enabled packages in that set, add pins, then include all transitive job prerequisites from needs. Emit each job once. At each step choose the alphabetically first remaining job whose prerequisites are all emitted. After both reads replace only generated, conditional on file version. On unapplied conflict read both inputs at current_snapshot, recompute and retry once. Validate the applied edit at its new snapshot. Return only a JSON object with snapshot (edited ID), jobs (written array), added and removed (arrays of job IDs sorted alphabetically vs the generated array actually replaced), conflicts (integer) and valid (boolean: no validation errors). No extra calls, keys or prose.",
+    "prompt": "Refresh generated in .ci/affected.json at ws-41. Read file and graph in either order or together. From changed packages follow runtime dependents transitively (if A lists B, go from B to A); ignore dev. Disabled packages propagate changes but contribute no job. Take enabled jobs in this set, add pinned jobs and all transitive prerequisites from needs. Emit each job once: pick the lexicographically smallest ready job, including newly ready jobs after each pick. A job is ready once all prerequisites are emitted. After both reads replace only generated, conditional on file version. On unapplied conflict repeat both reads at error.current_snapshot, recompute and retry once. Validate at the applied edit's new snapshot. Return only a JSON object with snapshot (edited ID), jobs (written array), added and removed (job IDs sorted lexicographically vs the generated array actually replaced), conflicts (integer) and valid (boolean: no validation errors). No extra calls, keys or prose.",
     "design": {
       "skills": "Traverse reverse package edges, close and order a job dependency graph, then rebase on a concurrent edit.",
       "rationale": "The conflict changes runtime impact, pins and prerequisites. Disabled intermediates propagate impact, while two packages share a job.",
@@ -396,50 +795,632 @@
     "tool": {
       "scenario": "recovery",
       "schemas": [
-        {"type": "function", "function": {"name": "read_ci_file", "description": "Read the version, pinned and generated jobs, and needs (job to direct prerequisite IDs; missing means none) at one snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "package_graph", "description": "Read changed packages and build metadata. Each package lists its direct runtime and development dependencies.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}}, "required": ["snapshot"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "update_generated", "description": "Replace just the generated job array if the file version still matches, preserving all other fields.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "version": {"type": "integer", "minimum": 1}, "jobs": {"type": "array", "items": {"type": "string"}}}, "required": ["path", "version", "jobs"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "validate_ci", "description": "Simulate CI config validation at one workspace snapshot.", "parameters": {"type": "object", "properties": {"snapshot": {"type": "string"}, "path": {"type": "string"}}, "required": ["snapshot", "path"], "additionalProperties": false}}}
+        {
+          "type": "function",
+          "function": {
+            "name": "read_ci_file",
+            "description": "Read the version, pinned and generated jobs, and needs (job to direct prerequisite IDs; missing means none) at one snapshot.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "snapshot": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "snapshot",
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "package_graph",
+            "description": "Read changed packages and build metadata. Each package lists its direct runtime and development dependencies.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "snapshot": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "snapshot"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "update_generated",
+            "description": "Replace just the generated job array if the file version still matches, preserving all other fields.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "jobs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "path",
+                "version",
+                "jobs"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "validate_ci",
+            "description": "Simulate CI config validation at one workspace snapshot.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "snapshot": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "snapshot",
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
       ],
       "max_calls": 7,
       "fixtures": [
-        {"id": "file", "name": "read_ci_file", "arguments": {"snapshot": "ws-41", "path": ".ci/affected.json"}, "result": {"version": 8, "pinned": ["lint"], "generated": ["docs", "lint", "unit"], "needs": {"browser": ["bundle"], "bundle": ["build"], "docs": ["index"]}}, "requires": []},
         {
-          "id": "graph", "name": "package_graph", "arguments": {"snapshot": "ws-41"},
-          "result": {"changed": ["codec"], "packages": [
-            {"name": "codec", "job": "unit", "disabled": false, "runtime": [], "dev": []},
-            {"name": "bridge", "job": "abi", "disabled": true, "runtime": ["codec"], "dev": []},
-            {"name": "web", "job": "browser", "disabled": false, "runtime": ["bridge"], "dev": []},
-            {"name": "manual", "job": "docs", "disabled": false, "runtime": [], "dev": ["codec"]}
-          ]}, "requires": []
+          "id": "file",
+          "name": "read_ci_file",
+          "arguments": {
+            "snapshot": "ws-41",
+            "path": ".ci/affected.json"
+          },
+          "result": {
+            "version": 8,
+            "pinned": [
+              "lint"
+            ],
+            "generated": [
+              "docs",
+              "lint",
+              "unit"
+            ],
+            "needs": {
+              "browser": [
+                "bundle"
+              ],
+              "bundle": [
+                "build"
+              ],
+              "docs": [
+                "index"
+              ]
+            }
+          },
+          "requires": []
         },
-        {"id": "conflict", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 8, "jobs": ["build", "bundle", "browser", "lint", "unit"]}, "result": {"error": {"code": "FILE_VERSION_CONFLICT", "applied": false, "current_snapshot": "ws-46"}}, "requires": ["file", "graph"]},
-        {"id": "refresh", "name": "read_ci_file", "arguments": {"snapshot": "ws-46", "path": ".ci/affected.json"}, "result": {"version": 11, "pinned": ["lint", "licenses"], "generated": ["build", "bundle", "browser", "lint", "sbom", "licenses"], "needs": {"browser": ["bundle"], "bundle": ["build"], "integration": ["db", "unit"], "unit": ["build"], "licenses": ["sbom"]}}, "requires": ["conflict"]},
         {
-          "id": "regraph", "name": "package_graph", "arguments": {"snapshot": "ws-46"},
-          "result": {"changed": ["codec"], "packages": [
-            {"name": "codec", "job": "unit", "disabled": false, "runtime": [], "dev": []},
-            {"name": "bridge", "job": "abi", "disabled": true, "runtime": ["codec"], "dev": []},
-            {"name": "web", "job": "browser", "disabled": false, "runtime": [], "dev": ["bridge"]},
-            {"name": "manual", "job": "docs", "disabled": false, "runtime": [], "dev": ["codec"]},
-            {"name": "daemon", "job": "integration", "disabled": false, "runtime": ["bridge"], "dev": []},
-            {"name": "client", "job": "integration", "disabled": false, "runtime": ["daemon"], "dev": []}
-          ]}, "requires": ["conflict"]
+          "id": "graph",
+          "name": "package_graph",
+          "arguments": {
+            "snapshot": "ws-41"
+          },
+          "result": {
+            "changed": [
+              "codec"
+            ],
+            "packages": [
+              {
+                "name": "codec",
+                "job": "unit",
+                "disabled": false,
+                "runtime": [],
+                "dev": []
+              },
+              {
+                "name": "bridge",
+                "job": "abi",
+                "disabled": true,
+                "runtime": [
+                  "codec"
+                ],
+                "dev": []
+              },
+              {
+                "name": "web",
+                "job": "browser",
+                "disabled": false,
+                "runtime": [
+                  "bridge"
+                ],
+                "dev": []
+              },
+              {
+                "name": "manual",
+                "job": "docs",
+                "disabled": false,
+                "runtime": [],
+                "dev": [
+                  "codec"
+                ]
+              }
+            ]
+          },
+          "requires": []
         },
-        {"id": "retry", "name": "update_generated", "arguments": {"path": ".ci/affected.json", "version": 11, "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"]}, "result": {"snapshot": "ws-47", "version": 12, "applied": true}, "requires": ["refresh", "regraph"]},
-        {"id": "validate", "name": "validate_ci", "arguments": {"snapshot": "ws-47", "path": ".ci/affected.json"}, "result": {"errors": [], "warnings": ["job lint uses a deprecated runner label"]}, "requires": ["retry"]}
+        {
+          "id": "conflict",
+          "name": "update_generated",
+          "arguments": {
+            "path": ".ci/affected.json",
+            "version": 8,
+            "jobs": [
+              "build",
+              "bundle",
+              "browser",
+              "lint",
+              "unit"
+            ]
+          },
+          "result": {
+            "error": {
+              "code": "FILE_VERSION_CONFLICT",
+              "applied": false,
+              "current_snapshot": "ws-46"
+            }
+          },
+          "requires": [
+            "file",
+            "graph"
+          ]
+        },
+        {
+          "id": "refresh",
+          "name": "read_ci_file",
+          "arguments": {
+            "snapshot": "ws-46",
+            "path": ".ci/affected.json"
+          },
+          "result": {
+            "version": 11,
+            "pinned": [
+              "lint",
+              "licenses"
+            ],
+            "generated": [
+              "build",
+              "bundle",
+              "browser",
+              "lint",
+              "sbom",
+              "licenses"
+            ],
+            "needs": {
+              "browser": [
+                "bundle"
+              ],
+              "bundle": [
+                "build"
+              ],
+              "integration": [
+                "db",
+                "unit"
+              ],
+              "unit": [
+                "build"
+              ],
+              "licenses": [
+                "sbom"
+              ]
+            }
+          },
+          "requires": [
+            "conflict"
+          ]
+        },
+        {
+          "id": "regraph",
+          "name": "package_graph",
+          "arguments": {
+            "snapshot": "ws-46"
+          },
+          "result": {
+            "changed": [
+              "codec"
+            ],
+            "packages": [
+              {
+                "name": "codec",
+                "job": "unit",
+                "disabled": false,
+                "runtime": [],
+                "dev": []
+              },
+              {
+                "name": "bridge",
+                "job": "abi",
+                "disabled": true,
+                "runtime": [
+                  "codec"
+                ],
+                "dev": []
+              },
+              {
+                "name": "web",
+                "job": "browser",
+                "disabled": false,
+                "runtime": [],
+                "dev": [
+                  "bridge"
+                ]
+              },
+              {
+                "name": "manual",
+                "job": "docs",
+                "disabled": false,
+                "runtime": [],
+                "dev": [
+                  "codec"
+                ]
+              },
+              {
+                "name": "daemon",
+                "job": "integration",
+                "disabled": false,
+                "runtime": [
+                  "bridge"
+                ],
+                "dev": []
+              },
+              {
+                "name": "client",
+                "job": "integration",
+                "disabled": false,
+                "runtime": [
+                  "daemon"
+                ],
+                "dev": []
+              }
+            ]
+          },
+          "requires": [
+            "conflict"
+          ]
+        },
+        {
+          "id": "retry",
+          "name": "update_generated",
+          "arguments": {
+            "path": ".ci/affected.json",
+            "version": 11,
+            "jobs": [
+              "build",
+              "db",
+              "lint",
+              "sbom",
+              "licenses",
+              "unit",
+              "integration"
+            ]
+          },
+          "result": {
+            "snapshot": "ws-47",
+            "version": 12,
+            "applied": true
+          },
+          "requires": [
+            "refresh",
+            "regraph"
+          ]
+        },
+        {
+          "id": "validate",
+          "name": "validate_ci",
+          "arguments": {
+            "snapshot": "ws-47",
+            "path": ".ci/affected.json"
+          },
+          "result": {
+            "errors": [],
+            "warnings": [
+              "job lint uses a deprecated runner label"
+            ]
+          },
+          "requires": [
+            "retry"
+          ]
+        }
       ],
-      "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true},
-      "reference_transcript": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]],
+      "finish": {
+        "snapshot": "ws-47",
+        "jobs": [
+          "build",
+          "db",
+          "lint",
+          "sbom",
+          "licenses",
+          "unit",
+          "integration"
+        ],
+        "added": [
+          "db",
+          "integration",
+          "unit"
+        ],
+        "removed": [
+          "browser",
+          "bundle"
+        ],
+        "conflicts": 1,
+        "valid": true
+      },
+      "reference_transcript": [
+        [
+          "file",
+          "graph"
+        ],
+        [
+          "conflict"
+        ],
+        [
+          "refresh",
+          "regraph"
+        ],
+        [
+          "retry"
+        ],
+        [
+          "validate"
+        ]
+      ],
       "faulty_transcripts": [
-        {"rounds": [["file", "graph"], ["conflict"], ["conflict"]], "finish": {"snapshot": "ws-41", "jobs": ["build", "bundle", "browser", "lint", "unit"], "added": ["browser", "build", "bundle"], "removed": ["docs"], "conflicts": 1, "valid": false}, "description": "Retry a rejected write with the obsolete file version."},
-        {"rounds": [["graph", "file"], ["conflict"], ["refresh"], ["retry", "regraph"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true}, "description": "Rebase the file without waiting for the updated dependency graph."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["build", "db", "integration", "licenses", "sbom"], "removed": ["docs"], "conflicts": 1, "valid": true}, "description": "Compute the change set against the first read rather than the replaced version."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "sbom", "licenses", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": false}, "description": "Treat a warning about a runner label as a validation error."},
-        {"rounds": [["file", "graph"], ["conflict"], ["refresh", "regraph"], ["retry"], ["validate"]], "finish": {"snapshot": "ws-47", "jobs": ["build", "db", "lint", "licenses", "sbom", "unit", "integration"], "added": ["db", "integration", "unit"], "removed": ["browser", "bundle"], "conflicts": 1, "valid": true}, "description": "Report licenses before its prerequisite sbom."}
+        {
+          "rounds": [
+            [
+              "file",
+              "graph"
+            ],
+            [
+              "conflict"
+            ],
+            [
+              "conflict"
+            ]
+          ],
+          "finish": {
+            "snapshot": "ws-41",
+            "jobs": [
+              "build",
+              "bundle",
+              "browser",
+              "lint",
+              "unit"
+            ],
+            "added": [
+              "browser",
+              "build",
+              "bundle"
+            ],
+            "removed": [
+              "docs"
+            ],
+            "conflicts": 1,
+            "valid": false
+          },
+          "description": "Retry a rejected write with the obsolete file version."
+        },
+        {
+          "rounds": [
+            [
+              "graph",
+              "file"
+            ],
+            [
+              "conflict"
+            ],
+            [
+              "refresh"
+            ],
+            [
+              "retry",
+              "regraph"
+            ],
+            [
+              "validate"
+            ]
+          ],
+          "finish": {
+            "snapshot": "ws-47",
+            "jobs": [
+              "build",
+              "db",
+              "lint",
+              "sbom",
+              "licenses",
+              "unit",
+              "integration"
+            ],
+            "added": [
+              "db",
+              "integration",
+              "unit"
+            ],
+            "removed": [
+              "browser",
+              "bundle"
+            ],
+            "conflicts": 1,
+            "valid": true
+          },
+          "description": "Rebase the file without waiting for the updated dependency graph."
+        },
+        {
+          "rounds": [
+            [
+              "file",
+              "graph"
+            ],
+            [
+              "conflict"
+            ],
+            [
+              "refresh",
+              "regraph"
+            ],
+            [
+              "retry"
+            ],
+            [
+              "validate"
+            ]
+          ],
+          "finish": {
+            "snapshot": "ws-47",
+            "jobs": [
+              "build",
+              "db",
+              "lint",
+              "sbom",
+              "licenses",
+              "unit",
+              "integration"
+            ],
+            "added": [
+              "build",
+              "db",
+              "integration",
+              "licenses",
+              "sbom"
+            ],
+            "removed": [
+              "docs"
+            ],
+            "conflicts": 1,
+            "valid": true
+          },
+          "description": "Compute the change set against the first read rather than the replaced version."
+        },
+        {
+          "rounds": [
+            [
+              "file",
+              "graph"
+            ],
+            [
+              "conflict"
+            ],
+            [
+              "refresh",
+              "regraph"
+            ],
+            [
+              "retry"
+            ],
+            [
+              "validate"
+            ]
+          ],
+          "finish": {
+            "snapshot": "ws-47",
+            "jobs": [
+              "build",
+              "db",
+              "lint",
+              "sbom",
+              "licenses",
+              "unit",
+              "integration"
+            ],
+            "added": [
+              "db",
+              "integration",
+              "unit"
+            ],
+            "removed": [
+              "browser",
+              "bundle"
+            ],
+            "conflicts": 1,
+            "valid": false
+          },
+          "description": "Treat a warning about a runner label as a validation error."
+        },
+        {
+          "rounds": [
+            [
+              "file",
+              "graph"
+            ],
+            [
+              "conflict"
+            ],
+            [
+              "refresh",
+              "regraph"
+            ],
+            [
+              "retry"
+            ],
+            [
+              "validate"
+            ]
+          ],
+          "finish": {
+            "snapshot": "ws-47",
+            "jobs": [
+              "build",
+              "db",
+              "lint",
+              "licenses",
+              "sbom",
+              "unit",
+              "integration"
+            ],
+            "added": [
+              "db",
+              "integration",
+              "unit"
+            ],
+            "removed": [
+              "browser",
+              "bundle"
+            ],
+            "conflicts": 1,
+            "valid": true
+          },
+          "description": "Report licenses before its prerequisite sbom."
+        }
       ]
     },
-    "limits": {"output_bytes": 4096}
+    "limits": {
+      "output_bytes": 4096
+    }
   },
   {
     "id": "tool-pagination-repair",

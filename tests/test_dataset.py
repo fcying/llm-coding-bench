@@ -33,7 +33,7 @@ class DatasetTests(unittest.TestCase):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "7.0.0")
+        self.assertEqual(self.manifest["version"], "7.1.0")
         full = select_tasks(self.manifest, self.tasks, "full")
         self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)
@@ -123,6 +123,10 @@ class DatasetTests(unittest.TestCase):
                     self.assertRegex(task["prompt"], rf"\b{key}\b")
                 reordered = dict(answer, evidence=list(reversed(answer["evidence"])))
                 self.assertEqual(self.evaluate_answer(task, reordered)["status"], "Passed")
+                for invalid in (dict(answer, evidence=answer["evidence"] * 2),
+                                dict(answer, evidence=answer["evidence"] + ["unknown"]),
+                                dict(answer, extra=True)):
+                    self.assertEqual(self.evaluate_answer(task, invalid)["status"], "Failed")
                 for evidence in answer["evidence"]:
                     remaining = [key for key in answer["evidence"] if key != evidence]
                     omitted = dict(answer, evidence=remaining)
@@ -148,6 +152,11 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(len(correct), len(set(correct)))
                 self.assertGreaterEqual(len(set(correct)), 2)
                 self.assertLess(set(correct), set(ids))
+                self.assertGreaterEqual(len(set(ids) - set(correct)), 2)
+                for invalid in ({"selected_ids": correct + [correct[0]]},
+                                {"selected_ids": correct + ["unknown"]},
+                                {"selected_ids": correct, "extra": True}):
+                    self.assertEqual(self.evaluate_answer(task, invalid)["status"], "Failed")
                 self.assertGreaterEqual(len(review["faulty_answers"]), 2)
                 answers = [{"selected_ids": list(reversed(correct))}, *review["faulty_answers"]]
                 results = [self.evaluate_answer(task, answer) for answer in answers]
