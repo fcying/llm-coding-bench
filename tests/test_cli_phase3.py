@@ -74,6 +74,46 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Agent: `local`", Path("agent/report.md").read_text(encoding="utf-8"))
         self.assertTrue(Path("tmp/keep").exists())
 
+    def test_report_migrates_legacy_pair_once_using_saved_version(self):
+        result = {"model": {"id": "org/demo"}, "mode": "full", "label": "Q4", "request_policy": {"reasoning_effort": "high"},
+                  "started_at": "2026-01-02T03:04:05+08:00", "dataset": {"version": "6.0.0", "sha256": "old-hash"},
+                  "tasks": [], "scores": {"overall": {"total": 0}}}
+        legacy = Path("org-demo_full_high_Q4_20260102_030405_2.json")
+        versioned = Path("org-demo_full_high_Q4_v6.0.0_20260102_030405.json")
+        raw = json.dumps(result).encode()
+        legacy.write_bytes(raw)
+        legacy.with_suffix(".md").write_text("keep")
+        versioned.write_bytes(raw)
+        self.assertEqual(main(["--report", "*.json", legacy.name]), 0)
+        self.assertFalse(legacy.exists())
+        self.assertFalse(legacy.with_suffix(".md").exists())
+        rebuilt = Path("org-demo_full_high_Q4_v6.0.0_20260102_030405_2.md")
+        self.assertEqual(rebuilt.with_suffix(".json").read_bytes(), raw)
+        self.assertEqual(rebuilt.read_bytes(), versioned.with_suffix(".md").read_bytes())
+        self.assertIn("Dataset version: `6.0.0`", rebuilt.read_text(encoding="utf-8"))
+        self.assertEqual(main(["--report", "*.json"]), 0)
+        self.assertEqual(self.output.getvalue().count("Renamed:"), 1)
+
+    def test_migration_preserves_original_pair_on_collision_or_write_failure(self):
+        source = Path("model_full_20260102_030405.json")
+        raw = json.dumps({"model": {"id": "model"}, "dataset": {"version": "7.0.0", "sha256": "hash"},
+                          "tasks": [], "scores": {"overall": {"total": 0}}}).encode()
+        source.write_bytes(raw)
+        source.with_suffix(".md").write_text("old report")
+        target = Path("model_full_v7.0.0_20260102_030405.json")
+        for existing in (target, target.with_suffix(".md")):
+            with self.subTest(existing=existing):
+                existing.write_text("other run")
+                self.assertEqual(main(["--report", source.name]), 2)
+                self.assertEqual(existing.read_text(), "other run")
+                existing.unlink()
+        with patch("llm_coding_bench.reporting.write_text", side_effect=OSError("disk full")):
+            self.assertEqual(main(["--report", source.name]), 2)
+        self.assertEqual(source.read_bytes(), raw)
+        self.assertEqual(source.with_suffix(".md").read_text(), "old report")
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_suffix(".md").exists())
+
     def test_bad_files_preserve_old_markdown_and_do_not_block_others(self):
         Path("a.json").write_text("broken")
         Path("a.md").write_text("keep")
@@ -196,7 +236,7 @@ class CliTests(unittest.TestCase):
                     self.assertIn(f"Label: `{expected}`", report)
                 else:
                     self.assertNotIn("Label:", report)
-                self.assertRegex(path.name, rf"^{prefix}\d{{8}}_\d{{6}}\.json$")
+                self.assertRegex(path.name, rf"^{prefix}v\d+\.\d+\.\d+_\d{{8}}_\d{{6}}\.json$")
 
     def test_smoke_defaults_to_none_unless_explicitly_overridden(self):
         for flags, expected in (([], "none"), (["-n"], "none"), (["--reasoning", "high"], "high"),
@@ -233,7 +273,7 @@ class CliTests(unittest.TestCase):
                     prefix = "fixture_python-review-overlay_"
                     if effort:
                         prefix += effort + "_"
-                    path = next(Path("results").glob(prefix + "[0-9]*.json"))
+                    path = next(Path("results").glob(prefix + "v*_[0-9]*.json"))
                     policy = json.loads(path.read_text())["request_policy"]
                     report = path.with_suffix(".md").read_text(encoding="utf-8")
                     if effort:

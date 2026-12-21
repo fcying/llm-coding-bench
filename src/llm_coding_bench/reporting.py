@@ -2,12 +2,53 @@
 
 import glob
 import json
+import re
 import sys
+from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 
 from .results import performance_totals, report, score_details, score_groups, write_text
 
 _PREVIEW_NOTICE = "> **PREVIEW ONLY** - Synthetic data, not a benchmark result."
+
+
+def _slug(value, maximum):
+    value = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-_")
+    if not value:
+        value = "unnamed"
+    return value[:maximum]
+
+
+def result_stem(model, mode, label, started_at, reasoning, dataset_version):
+    pieces = [_slug(model, 48), _slug(mode, 80)]
+    if reasoning:
+        pieces.append(_slug(reasoning, 16))
+    if label:
+        pieces.append(_slug(label, 32))
+    pieces.append("v" + _slug(dataset_version, 32))
+    pieces.append(started_at.strftime("%Y%m%d_%H%M%S"))
+    return "_".join(pieces)
+
+
+def _report_path(source, result):
+    version = result.get("dataset", {}).get("version")
+    if "agent" in result or not version:
+        return source.with_suffix(".md")
+    # Preserve the run's original timestamp and optional same-second collision suffix.
+    stamp = re.search(r"_\d{8}_\d{6}(?:_\d+)?$", source.stem)
+    if stamp:
+        prefix = source.stem[:stamp.start()]
+        tag = "_v" + _slug(version, 32)
+        if not prefix.endswith(tag):
+            prefix += tag
+        return source.with_name(prefix + stamp.group() + ".md")
+    if result.get("started_at") and result.get("mode") and result.get("model", {}).get("id"):
+        started_at = datetime.fromisoformat(result["started_at"])
+        reasoning = result.get("request_policy", {}).get("reasoning_effort")
+        stem = result_stem(result["model"]["id"], result["mode"], result.get("label"), started_at, reasoning, version)
+        return source.with_name(stem + ".md")
+    return source.with_suffix(".md")
 
 
 def _preview():
@@ -56,7 +97,30 @@ def _render_saved(source):
         result = json.load(handle)
     if not isinstance(result, dict) or not isinstance(result.get("tasks"), list) or not result.get("scores"):
         raise ValueError("not a benchmark result")
-    return report(result)
+    return _report_path(source, result), report(result)
+
+
+def _save_report(source, target, markdown):
+    old_report = source.with_suffix(".md")
+    if target == old_report:
+        write_text(target, markdown)
+        return source
+
+    if source.is_symlink():
+        raise ValueError("cannot rename a symlinked JSON result")
+    renamed = target.with_suffix(".json")
+    # Reserve both names without replacing another run. Keep the original pair
+    # until the new report is durable, and never reserialize the saved JSON.
+    with ExitStack() as rollback:
+        renamed.hardlink_to(source)
+        rollback.callback(renamed.unlink, missing_ok=True)
+        target.touch(mode=0o600, exist_ok=False)
+        rollback.callback(target.unlink, missing_ok=True)
+        write_text(target, markdown)
+        source.unlink()
+        rollback.pop_all()
+    old_report.unlink(missing_ok=True)
+    return renamed
 
 
 def render_reports(patterns):
@@ -87,9 +151,11 @@ def render_reports(patterns):
                 continue
             seen.add(source)
             try:
-                markdown = _render_saved(source)
-                target = source.with_suffix(".md")
-                write_text(target, markdown)
+                target, markdown = _render_saved(source)
+                saved = _save_report(source, target, markdown)
+                seen.add(saved)
+                if saved != source:
+                    print(f"Renamed: {source} -> {saved}", flush=True)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError) as exc:
                 print(f"Error: {source}: {exc}", file=sys.stderr)
                 status = 2

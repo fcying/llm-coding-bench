@@ -60,7 +60,7 @@ Each Docker build uses a temporary Buildx configuration under `tmp/` instead of 
 
 For other runs, set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
 
-Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
+Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format, with the full dataset version before the timestamp, e.g. `model_full_high_Q4_v7.1.0_20261221_153837.json` and its matching `.md`. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
 
 Chat requests retry connection failures and HTTP 408, 429, 500, 502, 503 and 504. HTTP retries wait 1 then 2 seconds unless the server specifies `Retry-After`. All attempts, including `stream_options` fallback, share `BENCH_TIMEOUT` and a limit of three attempts per request. A retry repeats only the current turn, not completed tool calls. If the request still fails, the run stops at the first `API Error` and marks the remaining tasks as skipped.
 
@@ -76,10 +76,12 @@ Retries are logged on stderr. JSON `requests[].failed_attempts` records HTTP sta
 
 ```sh
 python run.py --report                         # Synthetic preview in results/preview.md
-python run.py --report results/run.json        # Replace results/run.md
+python run.py --report results/run.json        # Regenerate Markdown from saved run data
 python run.py --report "results/*.json"        # All matching API results
 python run.py --report results/a.json results/b.json
 python run.py --report "results/agent/*/report.json"
 ```
 
-`--report` works offline without reading API configuration, starting Docker or clearing `tmp/`. With no paths it writes only a clearly marked preview, not a JSON result. With paths it uses the saved scores and writes Markdown next to each JSON without changing the source. Globs are relative to the current directory; quote them to let the program expand them. Invalid files and unmatched patterns are reported without stopping the batch and cause a nonzero exit status.
+`--report` works offline without reading API configuration, starting Docker or clearing `tmp/`. With no paths it writes only a clearly marked preview, not a JSON result. With paths it rebuilds Markdown from the saved scores. Globs are relative to the current directory; quote them to let the program expand them.
+
+For legacy API results, `--report` renames the JSON without changing its contents, using the dataset version stored in that file. It removes the old matching `.md` only after writing the new report. Migration requires hard-link support and refuses to overwrite an existing destination pair or either file. Already versioned results and Agent `report.json` files keep their names. Invalid files, name conflicts and unmatched patterns are reported without stopping the batch and cause a nonzero exit status.

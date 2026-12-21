@@ -114,7 +114,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"Backend: Native", run.stdout)
             path = next(Path(directory, "results").glob("*.json"))
-            self.assertRegex(path.name, r"_python-log-level_\d{8}_\d{6}\.json$")
+            self.assertRegex(path.name, r"_python-log-level_v\d+\.\d+\.\d+_\d{8}_\d{6}\.json$")
             result = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(result["scores"]["overall"]["percent"], 100)
             self.assertIsNone(result["environment"]["docker"])

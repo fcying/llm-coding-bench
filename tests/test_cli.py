@@ -158,8 +158,10 @@ class SmokeTests(unittest.TestCase):
 
     def test_same_second_reports_preserve_both_original_files(self):
         with tempfile.TemporaryDirectory() as temp:
-            args = (Path(temp), "model", "full", None, datetime(2026, 1, 1), None)
+            args = (Path(temp), "model", "full", "Q4", datetime(2026, 1, 1), "high", "8.2.0")
             original, report = _new_result_paths(*args)
+            self.assertEqual(original.name, "model_full_high_Q4_v8.2.0_20260101_000000.json")
+            self.assertEqual(report, original.with_suffix(".md"))
             original.write_text("{}", encoding="utf-8")
             report.write_text("first", encoding="utf-8")
             second, second_report = _new_result_paths(*args)
@@ -241,7 +243,7 @@ class SmokeTests(unittest.TestCase):
                     started = datetime.fromisoformat(result["started_at"])
                     if os.name == "posix":
                         self.assertEqual(started.strftime("%z"), "+0800")
-                    self.assertIn(started.strftime("%Y%m%d_%H%M%S"), path.stem)
+                    self.assertIn(f"_v{result['dataset']['version']}_{started:%Y%m%d_%H%M%S}", path.stem)
                     report = path.with_suffix(".md").read_text(encoding="utf-8")
                     self.assertIn(f"Started at: `{result['started_at']}`", report)
                     self.assertEqual(result["mode"], "python-review-overlay")

@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 import time
 import tomllib
@@ -14,7 +13,7 @@ from pathlib import Path
 from . import __version__
 from .api import APIError, CONNECT_TIMEOUT, list_models
 from .native import check_native, run_native
-from .reporting import render_reports
+from .reporting import render_reports, result_stem
 from .results import dataset_hash, performance_totals, report, score_details, score_groups, write_json, write_text
 from .runner import SYSTEM_PROMPT, execute_task
 from .sandbox import SandboxError, check_docker, ensure_image, run_candidate
@@ -178,22 +177,9 @@ def select_tasks(manifest, tasks, mode, language=None, task_id=None):
     return tasks
 
 
-def _slug(value, maximum):
-    value = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-_")
-    if not value:
-        value = "unnamed"
-    return value[:maximum]
-
-
-def _new_result_paths(directory, model, mode, label, started_at, reasoning):
+def _new_result_paths(directory, model, mode, label, started_at, reasoning, dataset_version):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stamp = started_at.strftime("%Y%m%d_%H%M%S")
-    pieces = [_slug(model, 48), _slug(mode, 80)]
-    if reasoning:
-        pieces.append(reasoning)
-    if label:
-        pieces.append(_slug(label, 32))
-    stem = "_".join([*pieces, stamp])
+    stem = result_stem(model, mode, label, started_at, reasoning, dataset_version)
     index = 1
     while True:
         suffix = ""
@@ -293,7 +279,8 @@ def main(argv=None):
     modes.add_argument("--task")
     modes.add_argument("--list-models", action="store_true", help="List available model IDs and exit")
     modes.add_argument("--report", nargs="*", metavar="JSON",
-                       help="Render Markdown from saved JSON files or globs; omit paths for a synthetic preview")
+                       help="Rebuild Markdown and migrate legacy API result filenames (JSON and Markdown); "
+                            "omit paths for a synthetic preview")
     parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL; optional for a single listed model")
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
                         help="Override BENCH_REASONING or the smoke test default")
@@ -376,7 +363,8 @@ def main(argv=None):
         safe_model = _redact(request_model, key, True)
         fingerprint = dataset_hash(dataset)
         started_at = datetime.now(timezone.utc).astimezone()
-        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at, reasoning)
+        output, markdown = _new_result_paths(Path("results"), safe_model, mode, label, started_at, reasoning,
+                                             manifest["version"])
         connection = {"model": request_model, "base_url": base_url, "api_key": key,
                       "timeout": config["BENCH_TIMEOUT"]}
         result = {"schema_version": "3.0", "benchmark_version": __version__,
