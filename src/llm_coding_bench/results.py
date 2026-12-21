@@ -1,6 +1,7 @@
 """Dataset fingerprints, transparent scores, and atomic JSON results."""
 
 import hashlib
+import html
 import json
 import os
 import statistics
@@ -69,6 +70,35 @@ def score_groups(tasks):
             "overall": summarize(tasks)}
 
 
+def _engineering_metrics(tasks):
+    """Keep auxiliary rates separate from all-or-nothing task scores."""
+    counts = {}
+
+    def add(key, passed, total):
+        item = counts.setdefault(key, {"passed": 0, "total": 0})
+        item["passed"] += passed
+        item["total"] += total
+
+    for task in tasks:
+        if task["status"] in UNRESOLVED:
+            continue
+        execution = task.get("execution", {})
+        if task["kind"] == "coding" and execution.get("total"):
+            add("cases", execution["passed"], execution["total"])
+            if task.get("language") in ("C", "Go"):
+                add("compilation", bool(execution.get("cases")), 1)
+            if execution.get("cases"):
+                add("runtime", all(case.get("status") == "ok" for case in execution["cases"]), 1)
+        if "mutation_metrics" in task:
+            metrics = task["mutation_metrics"]
+            add("mutants", metrics["killed"], metrics["total"])
+        if "witnesses_correct" in task:
+            add("witnesses", task["witnesses_correct"], task["tp"] + task["fn"])
+        if task.get("tool_metrics", {}).get("encountered_error"):
+            add("recovery", task["status"] == "Passed", 1)
+    return counts
+
+
 def score_details(tasks):
     """Report independent breakdowns and review and tool metrics."""
     breakdowns = {}
@@ -90,7 +120,8 @@ def score_details(tasks):
     for name, key in (("selection_rate", "correct_tool"), ("argument_rate", "correct_arguments"),
                       ("call_success_rate", "successful_calls")):
         tool[name] = tool[key] / tool["calls"] if tool["calls"] else None
-    return {"breakdowns": breakdowns, "review": review, "tool_calling": tool}
+    return {"breakdowns": breakdowns, "review": review, "tool_calling": tool,
+            "engineering": _engineering_metrics(tasks)}
 
 
 def reasoning_token_ratio(usage):
@@ -121,6 +152,9 @@ def performance_totals(tasks):
         else:
             totals[field] = None
     totals["reasoning_token_ratio"] = reasoning_token_ratio(totals)
+    passed = sum(task.get("status") == "Passed" for task in tasks)
+    if passed and totals["completion_tokens"] is not None and len(requested) == len(tasks):
+        totals["completion_tokens_per_pass"] = totals["completion_tokens"] / passed
     for field in ("first_token_seconds", "first_content_seconds"):
         values = [value for item in metrics for value in item.get(field, []) if value is not None]
         totals[field + "_observed"] = len(values)
@@ -218,6 +252,12 @@ def _cases(task):
     return f"{execution['passed']}/{execution['total']}"
 
 
+def _diagnostic(value):
+    # Treat upstream diagnostics as text, not Markdown links, images or HTML.
+    text = html.escape(str(value))
+    return text.replace("\\", "&#92;").replace("[", "&#91;").replace("`", "&#96;")
+
+
 def _failures(lines, tasks):
     failed = []
     unresolved = []
@@ -248,6 +288,15 @@ def _failures(lines, tasks):
                     for label, field in (("first token", "first_token_seconds"), ("last data", "last_data_seconds")):
                         if last[field] is not None:
                             reason += f"; {label} at {last[field]:.2f}s"
+                    if "stream_events_received" in last:
+                        reason += f"; SSE events: {last['stream_events_received']}"
+                    for label, field in (("last event", "last_event_type"), ("request ID", "request_id")):
+                        if last.get(field):
+                            reason += f"; {label}: {_diagnostic(last[field])}"
+                    details = last.get("upstream_error", {})
+                    for key in ("type", "code", "param", "message"):
+                        if details.get(key):
+                            reason += f"; {key}: {_diagnostic(details[key])}"
             unresolved.append(f"| {name} | {_cell(status)} | {_cell(reason)} |")
         else:
             failed.append(f"| {name} | {_cell(reason)} | {_cases(task)} |")
@@ -266,6 +315,16 @@ def _metric_table(lines, title):
 
 
 def _specialties(lines, details):
+    engineering = details.get("engineering", {})
+    if engineering:
+        _metric_table(lines, "Engineering diagnostics")
+        for key, label in (("cases", "Program cases passed"), ("compilation", "C/Go programs compiled"),
+                           ("runtime", "Programs exiting cleanly on all cases"), ("mutants", "Test mutants detected"),
+                           ("witnesses", "Review findings proved"), ("recovery", "Tasks recovered after tool errors")):
+            metric = engineering.get(key)
+            if metric and metric["total"]:
+                rate = _percent(metric["passed"] / metric["total"])
+                lines.append(f"| {label} | {rate} ({metric['passed']}/{metric['total']}) |")
     review = details.get("review", {})
     if review.get("evaluated"):
         _metric_table(lines, "Code Review")
@@ -286,6 +345,8 @@ def _specialties(lines, details):
 
 def _performance(lines, totals, task_count):
     _metric_table(lines, "Performance")
+    if totals.get("completion_tokens_per_pass") is not None:
+        lines.append(f"| Completion tokens per passed task | {totals['completion_tokens_per_pass']:,.1f} |")
     for label, key in (("Total duration", "suite_duration_seconds"), ("API duration", "api_duration_seconds"),
                        ("Sandbox duration", "sandbox_duration_seconds"), ("Compilation", "compile_duration_seconds"),
                        ("Program execution", "execution_duration_seconds")):

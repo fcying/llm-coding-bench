@@ -6,7 +6,8 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-from llm_coding_bench.cli import load_dataset, select_tasks
+from llm_coding_bench.cli import _sandbox, load_dataset, select_tasks
+from llm_coding_bench.exercises import assemble_project, regression_cases
 from llm_coding_bench.runner import execute_task
 from llm_coding_bench.sandbox import ensure_image, run_candidate
 from llm_coding_bench.scoring import output_matches
@@ -27,13 +28,20 @@ def program_cases(task):
     return json.loads(asset(task["vectors"]))["cases"]
 
 
+def reference_source(task):
+    source = asset(task["reference"])
+    if "project" in task:
+        return assemble_project(task["project"], json.loads(source))
+    return source
+
+
 class DatasetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "7.1.0")
+        self.assertEqual(self.manifest["version"], "8.0.0")
         full = select_tasks(self.manifest, self.tasks, "full")
         self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)
@@ -43,13 +51,15 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual({t["language"] for t in tasks}, {language})
                 self.assertEqual(Counter(t["difficulty"] for t in tasks),
                                  {"easy": 1, "medium": 2, "hard": 3, "expert": 4})
-                categories = {"code_generation": 2, "bugfix": 2, "review": 2, "instruction_following": 1,
+                categories = {"code_generation": 1, "test_generation": 1, "bugfix": 2, "review": 2, "instruction_following": 1,
                               "context_understanding": 1, "problem_diagnosis": 2}
                 if language == "JSON":
                     categories = {"tool_use": 10}
                 else:
                     diagnoses = [t["kind"] for t in tasks if t["category"] == "problem_diagnosis"]
                     self.assertCountEqual(diagnoses, ["coding", "diagnosis"])
+                    self.assertEqual(sum("project" in t for t in tasks), 1)
+                    self.assertEqual(sum("witnesses" in t.get("review", {}) for t in tasks), 1)
                 self.assertEqual(Counter(t["category"] for t in tasks), categories)
         smoke = select_tasks(self.manifest, full, "smoke")
         self.assertEqual([task["id"] for task in smoke],
@@ -61,7 +71,7 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(select_tasks(self.manifest, full, task["id"], task_id=task["id"]), [task])
 
     def test_assets_and_mutation_targets(self):
-        kinds = {"review": "review", "tool_use": "tool"}
+        kinds = {"review": "review", "tool_use": "tool", "test_generation": "test_generation"}
         paths = {"benchmarks/manifest.json"}
         paths.update("benchmarks/" + name for name in self.manifest["includes"])
         for task in self.tasks:
@@ -73,6 +83,13 @@ class DatasetTests(unittest.TestCase):
                 for field in ("skills", "rationale", "risk"):
                     self.assertTrue(task["design"][field].strip())
                 self.assertGreater(task["limits"]["output_bytes"], 0)
+                if task["kind"] == "test_generation":
+                    spec = task["test_generation"]
+                    paths.add(spec["harness"])
+                    self.assertTrue(asset(spec["harness"]).strip())
+                    self.assertEqual(len(spec["mutants"]), 6)
+                    self.assertEqual(len(set(spec["mutants"])), 6)
+                    self.assertTrue(regression_cases(spec, spec["answer"]))
                 if task["kind"] != "coding":
                     continue
                 paths.update((task["reference"], task["vectors"]))
@@ -80,7 +97,14 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(Path(task["source_file"]).name, task["source_file"])
                 self.assertGreater(task["limits"]["memory_mb"], 0)
                 self.assertGreater(task["limits"]["time_seconds"], 0)
-                source = asset(task["reference"])
+                source = reference_source(task)
+                if "project" in task:
+                    project = task["project"]
+                    self.assertGreaterEqual(len(project["files"]), 2)
+                    for name, code in project["files"].items():
+                        self.assertIn(name, task["prompt"])
+                        self.assertIn(code.strip(), task["prompt"])
+                    self.assertLessEqual(len(asset(task["reference"]).encode()), task["limits"]["output_bytes"])
                 self.assertNotIn(source.strip(), task["prompt"])
                 self.assertLessEqual(len(source.encode()), task["limits"]["output_bytes"])
                 cases = program_cases(task)
@@ -116,12 +140,17 @@ class DatasetTests(unittest.TestCase):
             with self.subTest(task=task["id"]):
                 diagnosis = task["diagnosis"]
                 answer = diagnosis["answer"]
-                self.assertEqual(set(answer), {"root_cause", "evidence", "impact"})
+                self.assertEqual(set(answer), {"root_cause", "evidence", "impact", "fix", "regression"})
+                self.assertTrue(answer["regression"])
                 self.assertTrue(answer["evidence"])
                 self.assertEqual(len(set(answer["evidence"])), len(answer["evidence"]))
-                for key in [answer["root_cause"], answer["impact"], *answer["evidence"]]:
+                for key in [answer["root_cause"], answer["impact"], answer["fix"], *answer["evidence"], *answer["regression"]]:
                     self.assertRegex(task["prompt"], rf"\b{key}\b")
-                reordered = dict(answer, evidence=list(reversed(answer["evidence"])))
+                reordered = dict(answer, evidence=list(reversed(answer["evidence"])),
+                                 regression=list(reversed(answer["regression"])))
+                for wrong in (dict(answer, fix="unknown"), dict(answer, regression=answer["regression"][:-1]),
+                              dict(answer, regression=answer["regression"] * 2)):
+                    self.assertEqual(self.evaluate_answer(task, wrong)["status"], "Failed")
                 self.assertEqual(self.evaluate_answer(task, reordered)["status"], "Passed")
                 for invalid in (dict(answer, evidence=answer["evidence"] * 2),
                                 dict(answer, evidence=answer["evidence"] + ["unknown"]),
@@ -153,12 +182,29 @@ class DatasetTests(unittest.TestCase):
                 self.assertGreaterEqual(len(set(correct)), 2)
                 self.assertLess(set(correct), set(ids))
                 self.assertGreaterEqual(len(set(ids) - set(correct)), 2)
-                for invalid in ({"selected_ids": correct + [correct[0]]},
-                                {"selected_ids": correct + ["unknown"]},
-                                {"selected_ids": correct, "extra": True}):
+                witnesses = review.get("witnesses")
+
+                def submission(selected):
+                    if witnesses is None:
+                        return {"selected_ids": list(selected)}
+                    return {"findings": [{"id": key, "witness": witnesses.get(key, ["T1"])[0]} for key in selected]}
+
+                if witnesses is not None:
+                    self.assertEqual(set(witnesses), set(correct))
+                    for i, key in enumerate(correct):
+                        for trace in witnesses[key]:
+                            self.assertIn(trace, task["prompt"])
+                            alternative = submission(correct)
+                            alternative["findings"][i]["witness"] = trace
+                            self.assertEqual(self.evaluate_answer(task, alternative)["status"], "Passed")
+                        wrong = submission(correct)
+                        wrong["findings"][i]["witness"] = "unknown"
+                        self.assertEqual(self.evaluate_answer(task, wrong)["reason"], "incorrect_witness")
+                for invalid in (submission(correct + [correct[0]]), submission(correct + ["unknown"]),
+                                dict(submission(correct), extra=True)):
                     self.assertEqual(self.evaluate_answer(task, invalid)["status"], "Failed")
                 self.assertGreaterEqual(len(review["faulty_answers"]), 2)
-                answers = [{"selected_ids": list(reversed(correct))}, *review["faulty_answers"]]
+                answers = [submission(reversed(correct)), *review["faulty_answers"]]
                 results = [self.evaluate_answer(task, answer) for answer in answers]
                 self.assertEqual(results[0]["status"], "Passed")
                 self.assertTrue(all(r["status"] == "Failed" for r in results[1:]))
@@ -166,13 +212,18 @@ class DatasetTests(unittest.TestCase):
                 self.assertTrue(any(r["fp"] for r in results[1:]))
                 for candidate in ids:
                     flipped = sorted(set(correct) ^ {candidate})
-                    result = self.evaluate_answer(task, {"selected_ids": flipped})
+                    result = self.evaluate_answer(task, submission(flipped))
                     self.assertEqual(result["status"], "Failed", candidate)
 
     @unittest.skipUnless(os.environ.get("LCB_DOCKER_FULL") == "1", "Full Docker fixture validation is opt-in")
     def test_all_references_and_mutants_in_docker(self):
         image = ensure_image()
         for task in self.tasks:
+            if task["kind"] == "test_generation":
+                spec = task["test_generation"]
+                cases = regression_cases(spec, spec["answer"])
+                result = _sandbox(task, cases, DATASET, image["image_id"])
+                self.assertEqual(result["status"], "Passed", (task["id"], result))
             if task["kind"] != "coding":
                 continue
             print("Docker fixture:", task["id"], flush=True)
@@ -181,7 +232,7 @@ class DatasetTests(unittest.TestCase):
             options = {"image_id": image["image_id"], "memory_mib": task["limits"]["memory_mb"],
                        "case_timeout_seconds": task["limits"]["time_seconds"]}
             comparison = task.get("comparison", "exact")
-            source = asset(task["reference"])
+            source = reference_source(task)
             with self.subTest(task=task["id"], implementation="reference"):
                 reference = run_candidate(source, language, [case["input"] for case in cases], **options)
                 self.assertEqual(reference.status, "ok", str(reference))

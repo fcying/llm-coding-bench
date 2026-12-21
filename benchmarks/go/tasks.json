@@ -152,117 +152,146 @@
     }
   },
   {
-    "id": "go-worker-drain",
-    "version": "4.0.0",
+    "id": "go-batch-commit",
+    "version": "1.0.0",
     "language": "Go",
-    "category": "code_generation",
+    "category": "test_generation",
     "difficulty": "expert",
-    "kind": "coding",
-    "prompt": "Replay a batched write pool: two slots, one FIFO per key, initially empty at time 0. Use only trace events. Input: 0..120 LF-terminated ASCII commands with valid syntax and single spaces. IDs and keys are independent single lowercase letters. Numbers are decimal without leading zeros; ttl and delta are 1..100.\n\n- ADD id key ttl: enqueue with deadline now+ttl and print ADD. If that ID is live (accepted and not retired, including running), just print DUP. A retired ID can immediately name an independent new job, even before the old END.\n- CANCEL id: retire the live job and print CANCEL, else MISS.\n- TICK delta: print TICK. Advance time by delta in one jump; retire all live jobs at or past their deadline, appending X<id> in submission order. Only TICK advances time.\n- END ticket n: release that batch's slot and key and print END. Only the first n original positions committed. Append one token per position in order, first match:\n  D<id> already retired (ignore result),\n  OK<id> committed (retire),\n  F<id> second attempt (retire),\n  R<id> otherwise (retry immediately eligible, original FIFO position, key and deadline).\n  If ticket isn't running, just print STALE. ticket is 1..999; n is 0..3 and never exceeds a running batch's size.\n\nRetirement removes queued work but never changes a running batch or frees its key or slot before END.\n\nAfter each command (including END), fill free slots one by one. Among keys not running, choose the earliest submitted live queue head. Start the longest FIFO prefix for that key of at most three jobs, counting one attempt each. Append S<ticket>:<ids> with consecutive global tickets from 1 and concatenated batch IDs. Stop when full or no eligible key remains.\n\nPrint one LF-terminated line per command, single spaces, report before starts (e.g. END Da Rb S4:bc). No events at EOF.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "kind": "test_generation",
+    "prompt": "Design black-box regression tests for a Go write scheduler. Each call is independent:\n\nNextWrite(now, ready, expires, pa, pb, pc, ack, lag int) int\nnow and ready: 0..3; expires: 1..5; pa, pb, pc, ack and lag: 0..2. All combinations valid. now, ready and expires are absolute ticks; lag is a delay.\n\nThree jobs in original FIFO order A, B, C have priorities pa, pb, pc. A has failed once already and is eligible at time t iff ready <= t < expires. B and C are fresh, eligible now, with no expiry. Always prefer higher priority, breaking ties by original FIFO order, including retries.\n\nAt now start exactly two eligible jobs in preference order. At now+1 the first ack positions of this original batch commit and leave, even if A expires at completion (it still consumes its position). An uncommitted job leaves after its second failed attempt, otherwise becomes eligible again at now+2 with unchanged priority. Unselected work keeps its original eligibility. No other dispatch intervenes. At now+1+lag return the best remaining eligible job: 1 for A, 2 for B, 3 for C or 0 for none.\n\nExpose all six single-fault variants: starting A too late at the ready boundary; accepting A at expiry on the final poll; moving a retry from this batch behind untouched jobs on a tie; skipping expired positions when applying ack; allowing an extra retry; limiting the eligible FIFO to two before ranking by priority.\n\nReturn only {\"cases\":[{\"args\":[now,ready,expires,pa,pb,pc,ack,lag],\"expected\":integer},...]}, a JSON object with 1..6 distinct input rows and correct integer returns. All arguments must be JSON integers within bounds. No extra keys, code or prose.",
     "design": {
-      "skills": "Keep immutable batch positions and key ownership independent of job ID reuse.",
-      "rationale": "A replacement can run on another key while the old ticket still occupies a slot. A retired prefix consumes commit positions; immediate retries compete with other keys by original submission order.",
-      "risk": "Traces overlap retired tickets with new incarnations, then cancel, retry or expire them. Distinct attempt counts and deadlines must survive mixed batches."
+      "skills": "Construct distinguishing calls for a two-write commit decision with absolute availability, a retry budget and priority-stable FIFO.",
+      "rationale": "Each reference row targets the corresponding fault in order. Observe a deferred A displacing C; an untouched A expiring exactly at poll; a retried B tied with C; an expired leading A consuming the sole ack; a failed high-priority A exhausting its budget; and a high-priority C taking the second slot away from B.",
+      "risk": "Both fresh jobs are always available, making every batch full without invalid argument tuples. A dispatch simulation and a predecessor-count oracle use independent scheduling and retirement logic across all 19,440 inputs."
     },
-    "source_file": "main.go",
-    "compile": [
-      "go",
-      "build",
-      "-o",
-      "{artifact}",
-      "{source}"
-    ],
-    "run": [
-      "{artifact}"
-    ],
-    "reference": "benchmarks/go/worker-drain/reference.go",
-    "vectors": "benchmarks/go/worker-drain/vectors.json",
-    "mutations": [
-      {
-        "description": "Let canceled work surrender the key before END.",
-        "find": "blocked[batch[0].key] = true",
-        "replace": "blocked[batch[0].key] = !batch[0].retired",
-        "case": 2
-      },
-      {
-        "description": "Count only batches with live jobs against the two slots.",
-        "find": "if len(p.running) == 2 {",
-        "replace": "occupied := 0\n\t\tfor _, batch := range p.running {\n\t\t\tfor _, item := range batch {\n\t\t\t\tif !item.retired { occupied++; break }\n\t\t\t}\n\t\t}\n\t\tif occupied == 2 {",
-        "case": 2
-      },
-      {
-        "description": "Count the commit prefix only among surviving jobs.",
-        "find": "fmt.Print(\" D\", item.id)",
-        "replace": "fmt.Print(\" D\", item.id)\n\t\t\t\tn++",
-        "case": 4
-      },
-      {
-        "description": "Treat retries as a property of the entire batch.",
-        "find": "case item.attempt == 2:",
-        "replace": "case batch[0].attempt == 2:",
-        "case": 3
-      },
-      {
-        "description": "Append a failed job behind newer work instead of keeping its position.",
-        "find": "fmt.Print(\" R\", item.id)",
-        "replace": "retry := *item\n\t\t\t\titem.retired = true\n\t\t\t\tp.order = append(p.order, &retry)\n\t\t\t\tp.byID[item.id] = &retry\n\t\t\t\tfmt.Print(\" R\", item.id)",
-        "case": 3
-      },
-      {
-        "description": "Treat the original absolute deadline as a fresh timeout on retry.",
-        "find": "fmt.Print(\" R\", item.id)",
-        "replace": "item.deadline += p.now\n\t\t\t\tfmt.Print(\" R\", item.id)",
-        "case": 6
-      },
-      {
-        "description": "Expire only after the deadline.",
-        "find": "item.deadline <= p.now",
-        "replace": "item.deadline < p.now",
-        "case": 5
-      },
-      {
-        "description": "Defer dispatch after END until another event.",
-        "find": "p.dispatch()",
-        "replace": "if !strings.HasPrefix(s.Text(), \"END \") { p.dispatch() }",
-        "case": 9
-      },
-      {
-        "description": "Reject a reused ID even after retirement.",
-        "find": "j != nil && !j.retired",
-        "replace": "j != nil",
-        "case": 1
-      },
-      {
-        "description": "Apply a late result to the current job with that ID.",
-        "find": "for i, item := range batch {",
-        "replace": "for i, item := range batch {\n\t\t\titem = p.byID[item.id]",
-        "case": 10
-      },
-      {
-        "description": "Forget the new cancellation target when its retired predecessor drains.",
-        "find": "fmt.Print(\" D\", item.id)",
-        "replace": "delete(p.byID, item.id); fmt.Print(\" D\", item.id)",
-        "case": 10
-      },
-      {
-        "description": "Carry the previous attempt count through ID reuse.",
-        "find": "p.byID[j.id] = j",
-        "replace": "if last := p.byID[j.id]; last != nil {j.attempt = last.attempt}; p.byID[j.id] = j",
-        "case": 11
-      },
-      {
-        "description": "Allow two retries instead of two attempts.",
-        "find": "case item.attempt == 2:",
-        "replace": "case item.attempt == 3:",
-        "case": 11
-      },
-      {
-        "description": "Admit a fourth queued job into a batch.",
-        "find": "if len(batch) == 3 {",
-        "replace": "if len(batch) == 4 {",
-        "case": 1
+    "test_generation": {
+      "harness": "benchmarks/go/batch-commit/harness.go",
+      "bounds": [
+        [
+          0,
+          3
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          5
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "mutants": [
+        "Require ready < now at dispatch",
+        "Include the expiry instant at poll",
+        "Move a failed job behind untouched peers",
+        "Skip expired positions in the commit prefix",
+        "Give A a third attempt",
+        "Cap FIFO before priority selection"
+      ],
+      "max_cases": 6,
+      "answer": {
+        "cases": [
+          {
+            "args": [
+              2,
+              2,
+              5,
+              2,
+              1,
+              0,
+              1,
+              0
+            ],
+            "expected": 3
+          },
+          {
+            "args": [
+              1,
+              2,
+              3,
+              2,
+              1,
+              0,
+              2,
+              1
+            ],
+            "expected": 0
+          },
+          {
+            "args": [
+              0,
+              0,
+              4,
+              2,
+              1,
+              1,
+              1,
+              1
+            ],
+            "expected": 2
+          },
+          {
+            "args": [
+              1,
+              0,
+              2,
+              2,
+              2,
+              0,
+              1,
+              1
+            ],
+            "expected": 2
+          },
+          {
+            "args": [
+              0,
+              0,
+              5,
+              2,
+              1,
+              0,
+              0,
+              2
+            ],
+            "expected": 2
+          },
+          {
+            "args": [
+              1,
+              0,
+              5,
+              1,
+              0,
+              2,
+              2,
+              0
+            ],
+            "expected": 2
+          }
+        ]
       }
-    ],
+    },
     "limits": {
       "time_seconds": 10,
       "memory_mb": 512,
@@ -270,17 +299,25 @@
     }
   },
   {
-    "id": "go-route-snapshots",
-    "version": "2.0.0",
+    "id": "go-route-overrides",
+    "version": "1.0.0",
     "language": "Go",
     "category": "bugfix",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Repair the Go failover registry below. Start empty. Read 0..120 valid LF-terminated ASCII commands with single spaces. Routes r and t, backend b and snapshot s are single lowercase letters (separate namespaces for routes, backends and snapshots).\n\nADD r b appends b, including duplicates. HEAD r b replaces just the first entry. DROP r removes the route. COPY r t replaces r with an independent copy of route t. Missing HEAD or DROP target or COPY source: no change.\nSAVE s snapshots the entire live table, replacing s. LOAD s restores the whole table without consuming s; missing s does nothing. Snapshots are isolated from edits.\nOnly SHOW r prints: concatenate current backend letters in order, or - if absent, then LF.\n\nDefective program:\n\npackage main\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype table map[string][]string\n\nfunc clone(src table) table {\n\tdst := make(table, len(src))\n\tfor r, backends := range src {\n\t\tdst[r] = backends[:]\n\t}\n\treturn dst\n}\n\nfunc main() {\n\tlive := make(table)\n\tsaved := make(map[string]table)\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\tf := strings.Fields(s.Text())\n\t\tkey := f[1]\n\t\tswitch f[0] {\n\t\tcase \"ADD\":\n\t\t\tlive[key] = append(live[key], f[2])\n\t\tcase \"HEAD\":\n\t\t\tif len(live[key]) != 0 {\n\t\t\t\tlive[key][0] = f[2]\n\t\t\t}\n\t\tcase \"COPY\":\n\t\t\tif src := live[f[2]]; len(src) > 0 {\n\t\t\t\tlive[key] = src[:len(src):len(src)]\n\t\t\t}\n\t\tcase \"DROP\":\n\t\t\tdelete(live, key)\n\t\tcase \"SAVE\":\n\t\t\tif _, exists := saved[key]; !exists {\n\t\t\t\tsaved[key] = clone(live)\n\t\t\t}\n\t\tcase \"LOAD\":\n\t\t\tif snapshot, ok := saved[key]; ok {\n\t\t\t\tlive = snapshot\n\t\t\t}\n\t\tcase \"SHOW\":\n\t\t\tif len(live[key]) == 0 {\n\t\t\t\tfmt.Println(\"-\")\n\t\t\t} else {\n\t\t\t\tfmt.Println(strings.Join(live[key], \"\"))\n\t\t\t}\n\t\t}\n\t}\n}\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Repair a Go gateway's live configuration. Since a refactor, a route cannot disable retries or remove an override. Preserve positive overrides, partial updates and isolation between routes.\n\nStart with empty service and route layers. Read 0..120 LF-terminated ASCII lines of at most 256 bytes, single spaces between command arguments. A route name r is one lowercase letter.\n- PATCH * object updates the service; PATCH r object updates only route r. Each object is valid JSON with optional unique keys \"timeout_ms\" and \"retries\". Each value is null or a decimal integer 0..60000. Omission keeps the layer's current setting; null removes it. Every integer pins a value, even zero (disabled) or a value equal to today's inherited setting.\n- GET r prints effective timeout_ms and retries, separated by one space then LF. Resolve each field independently at read time: route over service over built-ins 1500 and 2. Unknown routes inherit. Only GET prints.\n\nReturn a JSON object with exactly two string values keyed by \"patch.go\" and \"limits.go\", containing the full corrected Go definitions for BOTH files. No Markdown or prose. Retain types patch and layer (representations may change), decode, apply and resolve signatures and a usable zero-value layer. Use only the supplied imports. The grader joins the following sections in order as one main.go; do not repeat the package, imports or read-only code.\n\nRead-only prefix:\npackage main\n\nimport (\n\t\"bufio\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype Limits struct{ TimeoutMS, Retries int }\n\nEditable patch.go:\ntype patch struct {\n\tTimeoutMS int `json:\"timeout_ms\"`\n\tRetries   int `json:\"retries\"`\n}\n\nfunc decode(raw string) patch {\n\tvar p patch\n\tif err := json.Unmarshal([]byte(raw), &p); err != nil {\n\t\tpanic(err)\n\t}\n\treturn p\n}\n\nEditable limits.go:\ntype layer struct{ timeoutMS, retries int }\n\nfunc (l *layer) apply(p patch) {\n\tif p.TimeoutMS != 0 {\n\t\tl.timeoutMS = p.TimeoutMS\n\t}\n\tif p.Retries != 0 {\n\t\tl.retries = p.Retries\n\t}\n}\n\nfunc resolve(service, route layer) Limits {\n\tout := Limits{TimeoutMS: 1500, Retries: 2}\n\tfor _, src := range []layer{service, route} {\n\t\tif src.timeoutMS != 0 {\n\t\t\tout.TimeoutMS = src.timeoutMS\n\t\t}\n\t\tif src.retries != 0 {\n\t\t\tout.Retries = src.retries\n\t\t}\n\t}\n\treturn out\n}\n\nRead-only driver:\nfunc main() {\n\tvar service layer\n\troutes := make(map[string]layer)\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\tf := strings.SplitN(s.Text(), \" \", 3)\n\t\tname := f[1]\n\t\tswitch {\n\t\tcase f[0] == \"GET\":\n\t\t\tv := resolve(service, routes[name])\n\t\t\tfmt.Println(v.TimeoutMS, v.Retries)\n\t\tcase name == \"*\":\n\t\t\tservice.apply(decode(f[2]))\n\t\tdefault:\n\t\t\tr := routes[name]\n\t\t\tr.apply(decode(f[2]))\n\t\t\troutes[name] = r\n\t\t}\n\t}\n}",
     "design": {
-      "skills": "Isolate live copies and reusable snapshots of ordered failover routes.",
-      "rationale": "A full slice expression restricts appends, not writes to the head. Even a deep snapshot clone leaves aliases between live routes created separately by COPY.",
-      "risk": "Cases use HEAD and DROP independent of allocator behavior, overwrite snapshots, and distinguish loading an empty table from a missing snapshot or COPY source."
+      "skills": "Preserve JSON merge-patch presence across decoding, storage and live option lookup.",
+      "rationale": "A struct of ints collapses omission, null and zero before the merge sees them. A map lookup with an explicit presence bit separates omission from null; pointers then distinguish unset from zero in each layer.",
+      "risk": "Regression traces change the service after route edits. Copying resolved defaults, treating null as zero, discarding equal overrides or replacing a layer on partial updates all produce observably different reads."
+    },
+    "project": {
+      "prefix": "package main\n\nimport (\n\t\"bufio\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\ntype Limits struct{ TimeoutMS, Retries int }\n",
+      "files": {
+        "patch.go": "type patch struct {\n\tTimeoutMS int `json:\"timeout_ms\"`\n\tRetries   int `json:\"retries\"`\n}\n\nfunc decode(raw string) patch {\n\tvar p patch\n\tif err := json.Unmarshal([]byte(raw), &p); err != nil {\n\t\tpanic(err)\n\t}\n\treturn p\n}\n",
+        "limits.go": "type layer struct{ timeoutMS, retries int }\n\nfunc (l *layer) apply(p patch) {\n\tif p.TimeoutMS != 0 {\n\t\tl.timeoutMS = p.TimeoutMS\n\t}\n\tif p.Retries != 0 {\n\t\tl.retries = p.Retries\n\t}\n}\n\nfunc resolve(service, route layer) Limits {\n\tout := Limits{TimeoutMS: 1500, Retries: 2}\n\tfor _, src := range []layer{service, route} {\n\t\tif src.timeoutMS != 0 {\n\t\t\tout.TimeoutMS = src.timeoutMS\n\t\t}\n\t\tif src.retries != 0 {\n\t\t\tout.Retries = src.retries\n\t\t}\n\t}\n\treturn out\n}\n"
+      },
+      "suffix": "func main() {\n\tvar service layer\n\troutes := make(map[string]layer)\n\ts := bufio.NewScanner(os.Stdin)\n\tfor s.Scan() {\n\t\tf := strings.SplitN(s.Text(), \" \", 3)\n\t\tname := f[1]\n\t\tswitch {\n\t\tcase f[0] == \"GET\":\n\t\t\tv := resolve(service, routes[name])\n\t\t\tfmt.Println(v.TimeoutMS, v.Retries)\n\t\tcase name == \"*\":\n\t\t\tservice.apply(decode(f[2]))\n\t\tdefault:\n\t\t\tr := routes[name]\n\t\t\tr.apply(decode(f[2]))\n\t\t\troutes[name] = r\n\t\t}\n\t}\n}\n"
     },
     "source_file": "main.go",
     "compile": [
@@ -293,44 +330,62 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/go/route-snapshots/reference.go",
-    "vectors": "benchmarks/go/route-snapshots/vectors.json",
+    "reference": "benchmarks/go/route-overrides/reference.json",
+    "vectors": "benchmarks/go/route-overrides/vectors.json",
     "mutations": [
       {
-        "description": "Retain aliased backend lists when copying the table.",
-        "find": "append([]string(nil), backends...)",
-        "replace": "backends",
+        "description": "Treat a zero timeout as unset during resolution.",
+        "find": "if src.timeoutMS != nil {",
+        "replace": "if src.timeoutMS != nil && *src.timeoutMS != 0 {",
         "case": 2
       },
       {
-        "description": "Let edits after LOAD mutate the stored table.",
-        "find": "live = clone(snapshot)",
-        "replace": "live = snapshot",
+        "description": "Ignore explicit retry disablement while applying a patch.",
+        "find": "if value, ok := p[\"retries\"]; ok {",
+        "replace": "if value, ok := p[\"retries\"]; ok && (value == nil || *value > 0) {",
         "case": 3
       },
       {
-        "description": "Treat loading an empty snapshot like a cache miss.",
-        "find": "saved[key]; ok {",
-        "replace": "saved[key]; ok && len(snapshot) > 0 {",
-        "case": 4
-      },
-      {
-        "description": "Limit append capacity but leave the copied route writable through HEAD.",
-        "find": "append([]string(nil), src...)",
-        "replace": "src[:len(src):len(src)]",
+        "description": "Discard JSON nulls during decoding as if the keys were omitted.",
+        "find": "return p",
+        "replace": "for k, v := range p { if v == nil { delete(p, k) } }\n\treturn p",
         "case": 5
       },
       {
-        "description": "Treat a missing COPY source as an empty route.",
-        "find": "if src := live[f[2]]; len(src) > 0 {",
-        "replace": "if src := live[f[2]]; true {",
+        "description": "Replace the whole layer on every update.",
+        "find": "func (l *layer) apply(p patch) {",
+        "replace": "func (l *layer) apply(p patch) {\n\t*l = layer{}",
+        "case": 4
+      },
+      {
+        "description": "Give the service priority over the route.",
+        "find": "[]layer{service, route}",
+        "replace": "[]layer{route, service}",
+        "case": 1
+      },
+      {
+        "description": "Reset a cleared route timeout to the built-in rather than inheriting.",
+        "find": "l.timeoutMS = value",
+        "replace": "if value == nil { fallback := 1500; value = &fallback }\n\t\tl.timeoutMS = value",
         "case": 5
       },
       {
-        "description": "Keep the first capture even when SAVE replaces it.",
-        "find": "saved[key] = clone(live)",
-        "replace": "if saved[key] == nil { saved[key] = clone(live) }",
-        "case": 4
+        "description": "Snapshot inherited values when first editing a route.",
+        "find": "r := routes[name]",
+        "replace": "r, ok := routes[name]\n\t\t\tif !ok { r = service }",
+        "case": 3
+      },
+      {
+        "description": "Drop an explicit retry override equal to the service value.",
+        "find": "r.apply(decode(f[2]))",
+        "replace": "r.apply(decode(f[2]))\n\t\t\tif r.retries != nil && service.retries != nil && *r.retries == *service.retries { r.retries = nil }",
+        "case": 6
+      },
+      {
+        "description": "Turn null into an explicit zero retry count.",
+        "find": "l.retries = value",
+        "replace": "if value == nil { value = new(int) }\n\t\tl.retries = value",
+        "case": 5
       }
     ],
     "limits": {
@@ -569,14 +624,14 @@
   },
   {
     "id": "go-port-shutdown",
-    "version": "3.0.0",
+    "version": "4.0.0",
     "language": "Go",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "diagnosis",
-    "prompt": "Diagnose a Go hub shutdown. Install replaces a device; Stop removes it. Both return a channel that must close once all old leases are returned and the old reader exits. Sessions are distinct with private channels, contexts and initially zero lease counts. Only shown methods change counts. Close unblocks Read; cancellation makes the loop exit. No driver errors, panics or races.\n\nfunc (h *Hub) Acquire(k string) (*session, func()) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    s := h.live[k]\n    s.leases.Add(1)\n    return s, sync.OnceFunc(func() { h.put(k) })\n}\nfunc (h *Hub) put(k string) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    if s := h.live[k]; s != nil { s.leases.Done() }\n}\nfunc (h *Hub) swap(k string, next *session) <-chan struct{} {\n    h.mu.Lock()\n    prev := h.live[k]\n    h.live[k] = next\n    h.mu.Unlock()\n    go func() {\n        prev.leases.Wait()\n        prev.cancel()\n        prev.port.Close()\n        <-prev.readerExited\n        close(prev.done)\n    }()\n    return prev.done\n}\n// Install(k, s) calls swap(k, s); Stop(k) calls swap(k, nil).\n\nA starts on session 7 without leases. Complete record; registry calls do not overlap. p,q,r are distinct leases.\nE1 Acquire A -> p on 7\nE2 Acquire A -> q on 7\nE3 return q via its release function\nE4 Install A -> session 8, draining 7\nE5 Acquire A -> r on 8\nE6 return p via its release function\nE7 Stop A -> draining 8\nE8 reader 8 exited, done 8 closed, r still held\nE9 shutdown goroutine for 7 in Wait; reader 7 in Read\n\nRoot cause candidates:\nR1: Replacement timing made Acquire count r against 7.\nR2: Drain waits for reader exit before canceling on both sessions.\nR3: Both acquisitions on 7 share a OnceFunc, suppressing q's release.\nR4: Release debits the session current at return, inflating one count and understating the other.\n\nImpact candidates (no new work):\nI1: Only 7 is affected; 8 signaled completion but stays open until r returns.\nI2: Device 8 closed early; 7 already received cancellation and only needs Read to notice it.\nI3: Device 8 closed with an outstanding lease. Session 7 cannot reach cancellation or Close even if r is returned now.\nI4: Returning r now would drive 8 negative and panic, leaving 7 stuck.\n\nReturn only a JSON object with exactly root_cause (one R ID string), evidence (array of all and only E ID strings for acquisitions and returns that actually changed session 8's count, any order, no duplicates), and impact (one I ID string).",
+    "prompt": "Diagnose a Go hub shutdown. Install replaces a device; Stop removes it. Both publish the change immediately and drain asynchronously. Do not cancel or close a device until all its leases are returned. Signal done after the reader exits. Each release function must remain safe to repeat; count only its first call. Sessions are distinct with private channels, contexts and initially zero lease counts. Only shown methods change counts. Close unblocks Read; cancellation makes the loop exit. No driver errors, panics or races.\n\nfunc (h *Hub) Acquire(k string) (*session, func()) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    s := h.live[k]\n    s.leases.Add(1)\n    return s, sync.OnceFunc(func() { h.put(k) })\n}\nfunc (h *Hub) put(k string) {\n    h.mu.Lock()\n    defer h.mu.Unlock()\n    if s := h.live[k]; s != nil { s.leases.Done() }\n}\nfunc (h *Hub) swap(k string, next *session) <-chan struct{} {\n    h.mu.Lock()\n    prev := h.live[k]\n    h.live[k] = next\n    h.mu.Unlock()\n    go func() {\n        prev.leases.Wait()\n        prev.cancel()\n        prev.port.Close()\n        <-prev.readerExited\n        close(prev.done)\n    }()\n    return prev.done\n}\n// Install(k, s) calls swap(k, s); Stop(k) calls swap(k, nil).\n\nA starts on session 7 without leases. Complete record; registry calls do not overlap. p,q,r are distinct leases.\nE1 Acquire A -> p on 7\nE2 Acquire A -> q on 7\nE3 return q via its release function\nE4 Install A -> session 8, draining 7\nE5 Acquire A -> r on 8\nE6 return p via its release function\nE7 Stop A -> draining 8\nE8 reader 8 exited, done 8 closed, r still held\nE9 shutdown goroutine for 7 in Wait; reader 7 in Read\n\nRoot cause candidates:\nR1: Replacement timing made Acquire count r against 7.\nR2: Drain waits for reader exit before canceling on both sessions.\nR3: Both acquisitions on 7 share a OnceFunc, suppressing q's release.\nR4: Release debits the session current at return, inflating one count and understating the other.\n\nImpact candidates (no new work):\nI1: Only 7 is affected; 8 signaled completion but stays open until r returns.\nI2: Device 8 closed early; 7 already received cancellation and only needs Read to notice it.\nI3: Device 8 closed with an outstanding lease. Session 7 cannot reach cancellation or Close even if r is returned now.\nI4: Returning r now would drive 8 negative and panic, leaving 7 stuck.\n\nChoose the minimal compatible fix (no API changes, preserve nonblocking replacement and repeat-safe release):\nF1: Capture s, but call Done on it only if h.live[k] still equals s under the lock.\nF2: Return s, s.leases.Done directly from Acquire.\nF3: Return s, sync.OnceFunc(s.leases.Done) from Acquire instead of calling put by key.\nF4: Keep put, move cancel and Close before Wait, still wait before closing done.\n\nRegression traces each restart at 7, no leases, same device A. +p acquires lease p, -p invokes its release (possibly again), I installs 8, S stops the current session. Calls are sequential; unreturned leases stay held. Observe only the set of closed done channels at the end after all runnable cleanup settles. Select every trace where the shown defective code produces a different set from the contract.\nT1: +p -p -p S\nT2: +p S -p\nT3: +p I +q -p S\nT4: I +q S\nT5: +p -p I +q -p S\nT6: +p I +q S -q -p\n\nReturn only a JSON object with exactly root_cause (one R ID string), evidence (all and only E IDs for acquisitions and returns that actually changed session 8's count), impact (one I ID string), fix (one F ID string), and regression (all qualifying T IDs). Both ID collections must be arrays of strings in any order without duplicates.",
     "design": {
-      "skills": "Reconstruct lease accounting across hot swap, deferred return, removal and asynchronous cleanup.",
+      "skills": "Reconstruct cross-generation lease accounting, choose a repeat-safe repair and predict which shutdown traces distinguish it.",
       "rationale": "The generation held by a caller and the one debited by its release callback differ. Reconstructing both counters explains a stalled drain and premature completion together.",
       "risk": "The trace has no overlapping registry calls or zero-to-positive Add while Wait runs. The old reader is a symptom; a late release after Stop sees nil, not a negative counter."
     },
@@ -587,7 +642,13 @@
           "E5",
           "E6"
         ],
-        "impact": "I3"
+        "impact": "I3",
+        "fix": "F3",
+        "regression": [
+          "T2",
+          "T3",
+          "T6"
+        ]
       },
       "faulty_answers": [
         {
@@ -596,7 +657,13 @@
             "E5",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
         },
         {
           "root_cause": "R4",
@@ -605,7 +672,13 @@
             "E5",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
         },
         {
           "root_cause": "R4",
@@ -613,10 +686,99 @@
             "E5",
             "E6"
           ],
-          "impact": "I4"
+          "impact": "I4",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F1",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F2",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F4",
+          "regression": [
+            "T2",
+            "T3",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R4",
+          "evidence": [
+            "E5",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T3",
+            "T6"
+          ]
         }
       ],
-      "explanation": "E1 and E2 credit 7, E3 debits 7. E4 changes only the lookup. E5 increments 8 and E6 looks up 8 and decrements it instead of 7. Each release has a separate OnceFunc. Thus 8 can close with r held while 7 waits before cancellation. After E7 the lookup is nil, so returning r would fix neither counter."
+      "explanation": "E1 and E2 credit 7, E3 debits 7. E4 changes only the lookup. E5 increments 8 and E6 looks up 8 and decrements it instead of 7. Each release has a separate OnceFunc. Thus 8 can close with r held while 7 waits before cancellation. After E7 the lookup is nil, so returning r would fix neither counter. F3 binds Done to the acquired session's WaitGroup, once per lease. Positive Add is serialized with detachment and no new leases on a detached session are possible. F1 loses late releases, F2 allows duplicate debits, F4 neither repairs counts nor protects outstanding leases. Closed sets (defective vs correct): T1 {7} both, duplicate suppressed. T2 {} vs {7}, nil lookup. T3 {8} vs {7}, p's release debits 8 while q remains held. T4 {7} both, q remains held. T5 {7} both: p already returned before install, so the repeated release cannot debit 8. T6 {} vs {7,8}: both releases after Stop find nil."
     },
     "limits": {
       "output_bytes": 4096
@@ -624,16 +786,16 @@
   },
   {
     "id": "go-review-projector",
-    "version": "4.0.0",
+    "version": "5.0.0",
     "language": "Go",
     "category": "review",
     "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this Go pipeline (context, sync imported). A receiver drains out. After project returns, it may use each delivered view until calling its Release exactly once, in any order, sequentially.\n\nopen returns a fresh frame and nil or nil and an error. render returns a view into f or an error. Close tolerates nil and repeated calls but invalidates the frame's views. Each acquired frame must close exactly once: via Release if sent, otherwise by the worker before exit. project must close out and return the worker error if any, else parent.Err().\n\ntype Result struct { View []byte; Release func() }\n\nfunc publish(ctx context.Context, out chan<- Result, f *Frame, release func()) (err error) {\n    defer func() { if err != nil { f.Close() } }()\n    view, err := render(ctx, f)\n    if err != nil { return err }\n    select {\n    case out <- Result{view, release}: return nil\n    case <-ctx.Done(): return ctx.Err()\n    }\n}\n\nfunc worker(ctx context.Context, ids []int, out chan<- Result) error {\n    var f *Frame\n    var err error\n    for _, id := range ids {\n        f, err = open(ctx, id)\n        if err != nil { return err }\n        var once sync.Once\n        release := func() { once.Do(f.Close) }\n        if err = publish(ctx, out, f, release); err != nil {\n            release()\n            return err\n        }\n    }\n    return nil\n}\n\nfunc project(parent context.Context, ids []int, out chan<- Result) error {\n    ctx, cancel := context.WithCancel(parent)\n    err := worker(ctx, ids, out)\n    close(out)\n    cancel()\n    if err != nil { return err }\n    return ctx.Err()\n}\n\nCandidates:\nA: After two sends, releasing the first Result can invalidate the second before use.\nB: If cancellation wins the select, the unsent frame can be closed twice.\nC: Releases from different iterations share one Once, so the first suppresses the others.\nD: The final cancel can replace a distinct render error with context.Canceled.\nE: With a live parent and all items sent successfully, project can return context.Canceled.\n\nSelect every candidate describing a real contract violation and no others. Return exactly one JSON object with only the key \"selected_ids\" whose value is an array of candidate IDs. Order does not matter. Do not repeat IDs or include prose.",
+    "prompt": "Review this Go pipeline (context, sync imported). A receiver drains out. After project returns, it may use each delivered view until calling its Release exactly once, in any order, sequentially.\n\nopen returns a fresh frame and nil or nil and an error. render returns a view into f or an error. Close tolerates nil and repeated calls but invalidates the frame's views. Each acquired frame must close exactly once: via Release if sent, otherwise by the worker before exit. project must close out and return the worker error if any, else parent.Err().\n\ntype Result struct { View []byte; Release func() }\n\nfunc publish(ctx context.Context, out chan<- Result, f *Frame, release func()) (err error) {\n    defer func() { if err != nil { f.Close() } }()\n    view, err := render(ctx, f)\n    if err != nil { return err }\n    select {\n    case out <- Result{view, release}: return nil\n    case <-ctx.Done(): return ctx.Err()\n    }\n}\n\nfunc worker(ctx context.Context, ids []int, out chan<- Result) error {\n    var f *Frame\n    var err error\n    for _, id := range ids {\n        f, err = open(ctx, id)\n        if err != nil { return err }\n        var once sync.Once\n        release := func() { once.Do(f.Close) }\n        if err = publish(ctx, out, f, release); err != nil {\n            release()\n            return err\n        }\n    }\n    return nil\n}\n\nfunc project(parent context.Context, ids []int, out chan<- Result) error {\n    ctx, cancel := context.WithCancel(parent)\n    err := worker(ctx, ids, out)\n    close(out)\n    cancel()\n    if err != nil { return err }\n    return ctx.Err()\n}\n\nCandidates:\nA: After two sends, releasing the first Result can invalidate the second before use.\nB: If cancellation wins the select, the unsent frame can be closed twice.\nC: Releases from different iterations share one Once, so the first suppresses the others.\nD: The final cancel can replace a distinct render error with context.Canceled.\nE: With a live parent and all items sent successfully, project can return context.Canceled.\n\nTraces (one project call each, all opens succeed, render succeeds unless noted). Parent starts live and stays live unless cancellation is specified. Sends win unless stated. After return the receiver performs only the actions listed, in order.\nT1: Two IDs. Parent canceled just after the second send, before worker returns. Release first, read second, release second.\nT2: One ID. render returns a distinct data error; parent is canceled before worker returns.\nT3: One ID. Read the result, release it.\nT4: One ID. Parent canceled after render; cancellation wins the select.\nT5: Two IDs. Parent canceled just after the second send, before worker returns. Read and release second, then read and release first.\n\nReport exactly the real violations, each with a trace that actually demonstrates that specific claim as scheduled (not merely another failure). Return only JSON {\"findings\":[{\"id\":\"<candidate ID>\",\"witness\":\"<trace ID>\"},...]} with one entry per real violation, in any order, no duplicate IDs or extra keys.",
     "design": {
-      "skills": "Trace captured variables, cleanup on failed transfer and worker versus context error selection.",
-      "rationale": "A: send two frames, return, release the first. Its callback reads the worker's final f, closing the second. B: cancel during publish. The named error triggers direct deferred Close before worker calls release. E: one successful send with a live parent reaches ctx.Err() after cancel.",
-      "risk": "C: once is declared anew each iteration; both releases can close the same final frame. A later failed open instead sets f to nil. D: a render error returns through worker and wins before the fallback."
+      "skills": "Trace closure capture, ownership transfer and context error precedence under concrete release and cancellation schedules.",
+      "rationale": "A/T1: both callbacks capture the same outer f, still pointing at frame two. Releasing the first closes the second before its read. B/T4: the cancellation return sets the named err; the deferred direct Close runs before worker calls release on the same unsent frame. E/T3: a single successful send with a live parent reaches ctx.Err() after cancel, yielding context.Canceled instead of nil.",
+      "risk": "T5 reads the second before the first release, so it cannot witness A despite two closes of the second frame and a leaked first. C is false because each iteration creates a fresh Once. T2 double-closes via the render failure, not a cancellation select; the worker error wins, ruling out D. T1 and T5 have canceled parents; only T3 witnesses E."
     },
     "review": {
       "candidates": [
@@ -670,40 +832,141 @@
       },
       "faulty_answers": [
         {
-          "selected_ids": [
-            "B",
-            "E"
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T5"
+            },
+            {
+              "id": "B",
+              "witness": "T4"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "A",
-            "E"
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "B",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "A",
-            "B",
-            "C",
-            "E"
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "B",
+              "witness": "T4"
+            },
+            {
+              "id": "E",
+              "witness": "T1"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "A",
-            "B",
-            "D",
-            "E"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T4"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "A",
-            "B"
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "B",
+              "witness": "T4"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "B",
+              "witness": "T4"
+            },
+            {
+              "id": "C",
+              "witness": "T5"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "B",
+              "witness": "T4"
+            },
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         }
-      ]
+      ],
+      "witnesses": {
+        "A": [
+          "T1"
+        ],
+        "B": [
+          "T4"
+        ],
+        "E": [
+          "T3"
+        ]
+      }
     },
     "limits": {
       "output_bytes": 4096

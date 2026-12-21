@@ -1,0 +1,4 @@
+{
+  "patch.go": "type patch map[string]*int\n\nfunc decode(raw string) patch {\n\tvar p patch\n\tif err := json.Unmarshal([]byte(raw), &p); err != nil {\n\t\tpanic(err)\n\t}\n\treturn p\n}\n",
+  "limits.go": "type layer struct{ timeoutMS, retries *int }\n\nfunc (l *layer) apply(p patch) {\n\tif value, ok := p[\"timeout_ms\"]; ok {\n\t\tl.timeoutMS = value\n\t}\n\tif value, ok := p[\"retries\"]; ok {\n\t\tl.retries = value\n\t}\n}\n\nfunc resolve(service, route layer) Limits {\n\tout := Limits{TimeoutMS: 1500, Retries: 2}\n\tfor _, src := range []layer{service, route} {\n\t\tif src.timeoutMS != nil {\n\t\t\tout.TimeoutMS = *src.timeoutMS\n\t\t}\n\t\tif src.retries != nil {\n\t\t\tout.Retries = *src.retries\n\t\t}\n\t}\n\treturn out\n}\n"
+}

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, CONNECT_TIMEOUT, list_models
+from .exercises import score_regressions
 from .native import check_native, run_native
 from .reporting import render_reports, result_stem
 from .results import dataset_hash, performance_totals, report, score_details, score_groups, write_json, write_text
@@ -25,7 +26,7 @@ _REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max"
 
 def prepare_environment(tasks, native):
     reset_workspace()
-    languages = {task["language"].lower() for task in tasks if task["kind"] == "coding"}
+    languages = {task["language"].lower() for task in tasks if task["kind"] in ("coding", "test_generation")}
     environment = {"docker": None}
     if native:
         print("Warning: native mode runs generated code as your user without Docker isolation. "
@@ -36,19 +37,29 @@ def prepare_environment(tasks, native):
     return environment
 
 
-def _sandbox(task, source, dataset, image_id=None, *, native=False):
+def _asset(dataset, name):
+    relative = Path(name)
+    if relative.is_absolute() or not relative.parts or relative.parts[0] != "benchmarks":
+        raise ValueError("invalid dataset asset path")
+    dataset = Path(dataset).resolve()
+    path = dataset.joinpath(*relative.parts[1:]).resolve()
+    if not path.is_relative_to(dataset):
+        raise ValueError("dataset asset escapes dataset")
+    return path.read_text(encoding="utf-8")
+
+
+def _sandbox(task, submission, dataset, image_id=None, *, native=False):
+    generation = task.get("test_generation")
     try:
-        relative = Path(task["vectors"])
-        if relative.is_absolute() or not relative.parts or relative.parts[0] != "benchmarks":
-            raise ValueError("invalid dataset asset path")
-        dataset = Path(dataset).resolve()
-        vector_path = dataset.joinpath(*relative.parts[1:]).resolve()
-        if not vector_path.is_relative_to(dataset):
-            raise ValueError("dataset asset escapes dataset")
-        vectors = json.loads(vector_path.read_text(encoding="utf-8"))["cases"]
+        if generation is not None:
+            source = _asset(dataset, generation["harness"])
+            inputs = ["".join(" ".join(map(str, case["args"])) + "\n" for case in submission)]
+        else:
+            source = submission
+            vectors = json.loads(_asset(dataset, task["vectors"]))["cases"]
+            inputs = [case["input"] for case in vectors]
     except (OSError, KeyError, ValueError, TypeError):
         return {"status": "Infrastructure Error", "reason": "invalid_dataset_asset"}
-    inputs = [case["input"] for case in vectors]
     language = task["language"].lower()
     timeout = task["limits"]["time_seconds"]
     if native:
@@ -56,6 +67,8 @@ def _sandbox(task, source, dataset, image_id=None, *, native=False):
     else:
         outcome = run_candidate(source, language, inputs, image_id=image_id,
                                 memory_mib=task["limits"]["memory_mb"], case_timeout_seconds=timeout)
+    if generation is not None:
+        return score_regressions(generation, submission, outcome)
     cases = []
     passed = 0
     for case, vector in zip(outcome.cases, vectors):

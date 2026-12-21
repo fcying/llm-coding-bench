@@ -575,44 +575,61 @@
     }
   },
   {
-    "id": "tool-config-resolution",
-    "version": "3.0.0",
+    "id": "tool-quote-drift",
+    "version": "1.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "expert",
     "kind": "tool",
-    "prompt": "Determine deployment blue's Python worker count without launching it. Search for literal --workers, read the production CLI match, then read its imported sizing module (dots map to /; append .py). Independently read the launch record, then fetch the --config file and container's quota. Wait for each identifying result; freely batch or interleave independent reads. The recorded environment is complete; cpu_quota() returns the snapshot unchanged. Return only a JSON object with resolver_file (module path), source (cli, env, config or default supplying the selected pool's raw request), raw (that integer before sizing) and workers (final integer). No extra calls, keys or prose.",
+    "prompt": "Investigate disputed checkout quote Q-184. Production must charge what the deployed Python calculator would compute on a cache miss. Establish the actual calculator and its arguments from the route code or the sampled call stack. Verify the charge against both the worker's call history and the deployed tariff. The worker runs one call at a time; its memo is an ordinary map with no eviction or automatic expiry. The code and tariff were constant throughout.\nUse only the incident and lookups identified by earlier tool results, once per distinct lookup, at most 6 calls total. Return only a JSON object with module (production calculator file path), blocks (integer billable blocks for Q-184), writer (ID of the call that stored the value served, Q-184 itself on a miss), cold_cents (integer charge on a miss) and fix. If the memo key conflates prices, fix is the exact calculator parameter name to add to the key to restore correct pricing for all inputs; use 'expiry' for an expiry defect alone or 'neither' for neither defect.",
     "design": {
-      "skills": "Trace an imported resolver across deployment settings, hierarchical CPU quotas and shared capacity allocation.",
-      "rationale": "The selected pool requests automatic sizing via an environment override. Fixed allocations reduce the budget shared by active automatic pools.",
-      "risk": "Using the wrong precedence for a peer, counting a disabled pool, or distributing spare capacity in file order changes this pool's share."
+      "skills": "Recover normalized arguments from static dispatch or runtime evidence, replay a process-local memo and compute a counterfactual price.",
+      "rationale": "1000001 mg becomes 1001 g and three blocks. Q-179 hits without renewal; Q-180 replaces Q-177 exactly at expiry. Q-182 hits that standard entry and Q-183 writes a different block. At 161 the entry still costs 523 + 2*137 = 797, not 797 + ceil(797*0.15) = 917.",
+      "risk": "The replay utility is not the checkout handler. Refreshing on reads or treating the deadline as inclusive changes the writer. More precise weight keys still collide across service levels; rush is the missing input."
     },
     "tool": {
       "scenario": "code_search",
       "schemas": [
-        {"type": "function", "function": {"name": "search_code", "description": "Search all tracked files for a literal substring, returning path and line.", "parameters": {"type": "object", "properties": {"literal": {"type": "string"}}, "required": ["literal"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "read_file", "description": "Open one file from the deployed repository by literal relative path, including spaces.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "launch_record", "description": "Read the actual CLI arguments, environment and container ID for a deployment.", "parameters": {"type": "object", "properties": {"deployment": {"type": "string"}}, "required": ["deployment"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "cpu_quota", "description": "Read affinity, host CPU count and cgroup [quota_us, period_us] pairs from container to root. A negative quota means unlimited.", "parameters": {"type": "object", "properties": {"container": {"type": "string"}}, "required": ["container"], "additionalProperties": false}}}
+        {"type": "function", "function": {"name": "quote_record", "description": "Fetch the disputed quote's raw HTTP request, response and worker metadata by quote ID. Times are integer seconds.", "parameters": {"type": "object", "properties": {"quote": {"type": "string"}}, "required": ["quote"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "search_code", "description": "Search the deployed checkout for the exact route path from a returned quote record. Includes enclosing source and openable file links for matched callers or callees.", "parameters": {"type": "object", "properties": {"literal": {"type": "string"}}, "required": ["literal"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "sampled_stack", "description": "Resolve a span ID from a returned quote record to live frames, bound arguments and openable source links.", "parameters": {"type": "object", "properties": {"span": {"type": "string"}}, "required": ["span"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "read_file", "description": "Read a deployed Python file by exact path listed as openable in a previous search or stack result.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "call_history", "description": "For the recorded worker and a memo namespace identified in a file you have read, list all earlier calls since the empty start, oldest first, with bound arguments in signature order.", "parameters": {"type": "object", "properties": {"worker": {"type": "string"}, "namespace": {"type": "string"}}, "required": ["worker", "namespace"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "tariff", "description": "Read the tariff by table ID identified in a file you have read. rates(table, zone) returns that zone's [base, step] in cents.", "parameters": {"type": "object", "properties": {"table": {"type": "string"}}, "required": ["table"], "additionalProperties": false}}}
       ],
       "max_calls": 6,
+      "goals": ["history", "prices"],
       "fixtures": [
-        {"id": "search", "name": "search_code", "arguments": {"literal": "--workers"}, "result": {"matches": [{"path": "tests/test_args.py", "line": "assert parse(['--workers', '8']).workers == 8"}, {"path": "app/cli.py", "line": "p.add_argument('--workers', type=int)"}]}, "requires": []},
-        {"id": "launch", "name": "launch_record", "arguments": {"deployment": "blue"}, "result": {"argv": ["--config", "profiles/blue pool.json", "--pool", "batch"], "env": {"APP_WORKERS": "3", "APP_BATCH_WORKERS": "0", "APP_POOL": "web"}, "container": "ctr-812"}, "requires": []},
-        {"id": "cli", "name": "read_file", "arguments": {"path": "app/cli.py"}, "result": {"text": "import argparse, json, os\nfrom app.pool.size import resolve_workers as size\nfrom app.runtime import cpu_quota, serve\np = argparse.ArgumentParser()\np.add_argument('--workers', type=int)\np.add_argument('--pool', default=os.getenv('APP_POOL', 'web'))\np.add_argument('--config')\na = p.parse_args()\nwith open(a.config) as f:\n    serve(size(a.workers, a.pool, os.environ, json.load(f), cpu_quota))\n"}, "requires": ["search"]},
-        {"id": "resolver", "name": "read_file", "arguments": {"path": "app/pool/size.py"}, "result": {"text": "def resolve_workers(flag, pool, env, cfg, quota):\n    default = env.get('APP_WORKERS', cfg['workers'])\n    req = {k: int(env.get(f'APP_{k.upper()}_WORKERS', p.get('workers', default)))\n           for k, p in cfg['pools'].items() if p.get('enabled', True)}\n    if flag is not None:\n        req[pool] = flag\n    if req[pool]:\n        return req[pool]\n    cpu = quota()\n    caps = [(q + p - 1) // p for q, p in cpu['limits'] if q >= 0]\n    slots = min([len(cpu['affinity'])] + caps) - cfg['reserve']\n    auto = sorted(k for k in req if not req[k])\n    left = max(1, slots) * cfg['per_cpu'] - sum(req.values())\n    base, extra = divmod(left, len(auto))\n    return max(1, base + (auto.index(pool) < extra))\n"}, "requires": ["cli"]},
-        {"id": "config", "name": "read_file", "arguments": {"path": "profiles/blue pool.json"}, "result": {"text": "{\"workers\": 6, \"reserve\": 1, \"per_cpu\": 3, \"pools\": {\"web\": {\"workers\": 0}, \"batch\": {\"workers\": 4}, \"api\": {}, \"nightly\": {\"enabled\": false, \"workers\": 6}}}"}, "requires": ["launch"]},
-        {"id": "quota", "name": "cpu_quota", "arguments": {"container": "ctr-812"}, "result": {"limits": [[300000, 50000], [425000, 100000], [-1, 100000]], "affinity": [2, 3, 4, 6, 7, 8, 9], "host_cpus": 16}, "requires": ["launch"]}
+        {"id": "record", "name": "quote_record", "arguments": {"quote": "Q-184"}, "result": {"method": "POST", "path": "/v3/quote", "body": {"zone": "eu", "mg": 1000001, "speed": "X"}, "now": 161, "worker": "web-7", "span": "sp-92", "charged_cents": 797}, "requires": []},
+        {
+          "id": "routes", "name": "search_code", "arguments": {"literal": "/v3/quote"},
+          "result": {"matches": [
+            {"path": "bench/replay.py", "context": "@mock.post('/v3/quote')\ndef replay(body, now):\n    return estimate(body['mg'] // 1000)"},
+            {"path": "api/checkout.py", "context": "from shipping.parcel import charge\n@api.post('/v3/quote')\ndef checkout(body, now):\n    return charge(body['zone'].upper(), (body['mg'] + 999) // 1000, body['speed'] == 'X', now)"}
+          ], "openable": ["bench/replay.py", "shipping/parcel.py"]}, "requires": ["record"]
+        },
+        {"id": "stack", "name": "sampled_stack", "arguments": {"span": "sp-92"}, "result": {"frames": ["api.checkout.checkout", "shipping.parcel.charge"], "leaf_args": {"zone": "EU", "grams": 1001, "rush": true, "now": 161}, "openable": ["shipping/parcel.py"]}, "requires": ["record"]},
+        {"id": "replay", "name": "read_file", "arguments": {"path": "bench/replay.py"}, "result": {"text": "from bench import mock\n\ndef estimate(grams):\n    return 500 + 100 * (grams // 500)\n\n@mock.post('/v3/quote')\ndef replay(body, now):\n    return estimate(body['mg'] // 1000)\n"}, "requires": ["routes"]},
+        {
+          "id": "calculator", "name": "read_file", "arguments": {"path": "shipping/parcel.py"},
+          "result": {"text": "from shipping.runtime import memo, rates\n\ncache = memo('parcel-v3')\n\ndef charge(zone, grams, rush, now):\n    blocks = (grams + 499) // 500\n    key = (zone, blocks)\n    item = cache.get(key)\n    if item and now < item[1]:\n        return item[0]\n    base, step = rates('P7', zone)\n    cents = base + (blocks - 1) * step\n    if rush:\n        cents += (15 * cents + 99) // 100\n    cache[key] = (cents, now + 30)\n    return cents\n"}, "requires": [], "requires_any": ["routes", "stack"]
+        },
+        {"id": "history", "name": "call_history", "arguments": {"worker": "web-7", "namespace": "parcel-v3"}, "result": {"calls": [
+          {"id": "Q-177", "args": ["EU", 1170, true, 102]},
+          {"id": "Q-179", "args": ["EU", 1500, false, 128]},
+          {"id": "Q-180", "args": ["EU", 1200, false, 132]},
+          {"id": "Q-182", "args": ["EU", 1001, true, 140]},
+          {"id": "Q-183", "args": ["EU", 1000, false, 155]}
+        ]}, "requires": ["calculator"]},
+        {"id": "prices", "name": "tariff", "arguments": {"table": "P7"}, "result": {"EU": [523, 137], "UK": [495, 151]}, "requires": ["calculator"]}
       ],
-      "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5},
-      "reference_transcript": [["search", "launch"], ["cli"], ["resolver", "config", "quota"]],
+      "finish": {"module": "shipping/parcel.py", "blocks": 3, "writer": "Q-180", "cold_cents": 917, "fix": "rush"},
+      "reference_transcript": [["record"], ["routes"], ["calculator"], ["history"], ["prices"]],
       "faulty_transcripts": [
-        {"rounds": [["search", "launch"], ["cli", "resolver"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5}, "description": "Guess the imported module before reading the CLI."},
-        {"rounds": [["search", "launch", "config"], ["cli"], ["resolver", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 5}, "description": "Guess the config path in the same round as the launch lookup."},
-        {"rounds": [["launch"], ["config", "quota", "search"], ["cli"], ["resolver"]], "finish": {"resolver_file": "app/pool/size.py", "source": "config", "raw": 4, "workers": 4}, "description": "Take the pool setting from the file instead of the explicit environment zero."},
-        {"rounds": [["search", "launch"], ["cli"], ["resolver"], ["quota"], ["config"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 3}, "description": "Round the fractional CPU allowance down."},
-        {"rounds": [["search"], ["cli"], ["resolver", "launch"], ["config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 6}, "description": "Use the container's six CPUs without its parent limit."},
-        {"rounds": [["search", "launch"], ["cli"], ["resolver", "config", "quota"]], "finish": {"resolver_file": "app/pool/size.py", "source": "env", "raw": 0, "workers": 4}, "description": "Give the spare worker to the first pool in file order rather than name order."}
+        {"rounds": [["record"], ["calculator"], ["history"], ["prices"]], "finish": {"module": "shipping/parcel.py", "blocks": 3, "writer": "Q-180", "cold_cents": 917, "fix": "rush"}, "description": "Guess the module without either dispatch or stack evidence."},
+        {"rounds": [["record"], ["stack"], ["calculator"], ["prices"]], "finish": {"module": "shipping/parcel.py", "blocks": 3, "writer": "Q-180", "cold_cents": 917, "fix": "rush"}, "description": "Finish before checking the process history."},
+        {"rounds": [["record"], ["routes"], ["calculator"], ["history"], ["prices"]], "finish": {"module": "shipping/parcel.py", "blocks": 3, "writer": "Q-182", "cold_cents": 917, "fix": "expiry"}, "description": "Assume a hit at the deadline and diagnose a stale entry instead of a service-level collision."},
+        {"rounds": [["record"], ["stack"], ["calculator"], ["prices"], ["history"]], "finish": {"module": "shipping/parcel.py", "blocks": 3, "writer": "Q-180", "cold_cents": 916, "fix": "rush"}, "description": "Truncate the rush surcharge rather than rounding up."}
       ]
     },
     "limits": {"output_bytes": 4096}
@@ -734,47 +751,55 @@
     "limits": {"output_bytes": 4096}
   },
   {
-    "id": "tool-argv-repair",
-    "version": "2.0.0",
+    "id": "tool-retry-window",
+    "version": "1.0.0",
     "language": "JSON",
     "category": "tool_use",
     "difficulty": "hard",
     "kind": "tool",
-    "prompt": "Repair the Bash wrapper regression argv-roundtrip at revision rev-31. Run that test, then read the implicated script. The first two positional arguments supply the executable and profile. After the wrapper's fixed options and separator, forward only the remaining arguments, preserving all boundaries including empty strings and literal globs. Change only the faulty expansion on the reported line to a double-quoted Bash positional slice with a single positive decimal offset (no padding or spaces). Use either a token replacement or a whole-line replacement without a newline. Rerun the test on the new revision and, only if it passes, run its suite there once. Wait for each result. Return only a JSON object with path, revision (updated ID), argc (length of the entire retest actual_argv), passed (suite pass count) and verified (boolean: both checks passed and nothing was skipped). No other calls, keys or prose.",
+    "prompt": "Delivery workers at r42 retry too early. Repair delivery/backoff.py for the retry-fence regression. Wait the least whole number of milliseconds satisfying both the local backoff min(8000, 250 * 2**attempt) and any server not-before timestamp. Only the local backoff is capped. Drop the retry unless the send time is strictly before deadline_us. Timestamps are integers from a common epoch; now_us and deadline_us are in microseconds. Establish the server argument's units at the Python call boundary from baseline evidence. A missing timestamp is None and attempt is a nonnegative integer.\nChoose one offered edit valid for all inputs. The editor requires the target source and at least one baseline diagnostic (a focused run or a change review). Verify the new revision with the focused regression and, after it passes, its full suite. Both must exit zero with no failures or skips. Archived reads and diagnostics remain available. Use at most 6 calls, each distinct call at most once. Return only a JSON object with action (applied ID), revision (new ID), earliest_ms (least delay ignoring the deadline in the focused case), outcome ('retry' or 'drop' after applying the deadline there) and passed (suite pass count).",
     "design": {
-      "skills": "Reconstruct child argv, select a minimal Bash slice and gate verification on the focused test and full suite.",
-      "rationale": "Unquoted forwarding both repeats the wrapper's own inputs and corrupts the boundaries of the remaining arguments.",
-      "risk": "Quoting alone retains metadata. A zero exit status can conceal a skipped check."
+      "skills": "Infer a time-unit contract from runtime or change evidence, select a general integer rounding repair and verify the edited revision.",
+      "rationale": "The adapter passes absolute milliseconds. For integer gate, ceil((1000*gate - now_us)/1000) is gate - (now_us // 1000). The local floor also handles past gates. The case needs 10235 - 1234 = 9001 ms, reaching 10235567 us exactly, too late.",
+      "risk": "A global cap violates long embargoes. Rounding down permits an early send. Adding one unconditionally also drops this retry but overshoots at aligned times."
     },
     "tool": {
       "scenario": "repair",
       "schemas": [
-        {"type": "function", "function": {"name": "run_test", "description": "Run a named simulated regression at a revision, capturing only the arguments forwarded to the child.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "test": {"type": "string"}}, "required": ["revision", "test"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "read_file", "description": "Read a tracked file at a specific workspace revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "path": {"type": "string"}}, "required": ["revision", "path"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "replace_token", "description": "Replace one exact shell token on a 1-based line and return the new revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["revision", "path", "line", "old", "new"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "replace_line", "description": "Replace one 1-based line with literal text excluding the line ending and return the new revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1}, "text": {"type": "string"}}, "required": ["revision", "path", "line", "text"], "additionalProperties": false}}},
-        {"type": "function", "function": {"name": "run_suite", "description": "Run a simulated suite on an exact revision and return aggregate test counts.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "suite": {"type": "string"}}, "required": ["revision", "suite"], "additionalProperties": false}}}
+        {"type": "function", "function": {"name": "read_file", "description": "At the base revision, read the named repair target or a path in an earlier change review's related list. The target lists available expression replacements.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "path": {"type": "string"}}, "required": ["revision", "path"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "review_change", "description": "Read the base revision's delivery adapter diff and links to related files. Counts as a baseline diagnostic.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}}, "required": ["revision"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "run_test", "description": "Run the named regression at the original revision (baseline diagnostic with adapter trace) or a revision returned by the editor. A null result means drop; otherwise the result is a delay in ms.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "test": {"type": "string"}}, "required": ["revision", "test"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "apply_patch", "description": "Apply one listed action to the base revision. Requires earlier results for the target file and at least one baseline diagnostic. Returns a new immutable revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "action": {"type": "string"}}, "required": ["revision", "action"], "additionalProperties": false}}},
+        {"type": "function", "function": {"name": "run_suite", "description": "Run the containing suite named by a passing focused result on the edited revision. Requires that result from an earlier turn for this revision.", "parameters": {"type": "object", "properties": {"revision": {"type": "string"}, "suite": {"type": "string"}}, "required": ["revision", "suite"], "additionalProperties": false}}}
       ],
-      "max_calls": 5,
+      "max_calls": 6,
+      "goals": ["suite"],
       "fixtures": [
-        {"id": "reproduce", "name": "run_test", "arguments": {"revision": "rev-31", "test": "argv-roundtrip"}, "result": {"exit_code": 1, "suite": "cli-wrappers", "path": "tools/run child.sh", "line": 3, "expected_argv": ["--profile", "qa west", "--", "qa data/in.csv", "", "*.txt", "-n"], "actual_argv": ["--profile", "qa west", "--", "bin/client", "qa", "west", "qa", "data/in.csv", "a.txt", "b.txt", "-n"]}, "requires": []},
-        {"id": "script", "name": "read_file", "arguments": {"revision": "rev-31", "path": "tools/run child.sh"}, "result": {"text": "#!/usr/bin/env bash\nset -eu\nexec \"$1\" --profile \"$2\" -- $@\n"}, "requires": ["reproduce"]},
         {
-          "id": "patch", "name": "replace_token", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "old": "$@", "new": "\"${@:3}\""},
-          "result": {"revision": "rev-38", "changed_lines": 1}, "requires": ["script"],
-          "alternatives": [
-            {"name": "replace_line", "arguments": {"revision": "rev-31", "path": "tools/run child.sh", "line": 3, "text": "exec \"$1\" --profile \"$2\" -- \"${@:3}\""}, "result": {"revision": "rev-38", "changed_lines": 1}}
-          ]
+          "id": "source", "name": "read_file", "arguments": {"revision": "r42", "path": "delivery/backoff.py"},
+          "result": {"text": "def retry_ms(attempt, now_us, gate, deadline_us):\n    local = min(8000, 250 << attempt)\n    if gate is None:\n        delay = local\n    else:\n        delay = min(8000, max(local, (gate - now_us) // 1000))\n    return delay if now_us + 1000 * delay < deadline_us else None\n", "replace": "min(8000, max(local, (gate - now_us) // 1000))", "actions": [
+            {"id": "E-6", "expression": "max(local, (gate - now_us + 999) // 1000)"},
+            {"id": "E-2", "expression": "max(local, (1000 * gate - now_us) // 1000)"},
+            {"id": "E-9", "expression": "min(8000, max(local, gate - now_us // 1000))"},
+            {"id": "E-4", "expression": "max(local, gate - now_us // 1000)"},
+            {"id": "E-7", "expression": "max(local, (1000 * gate - now_us) // 1000 + 1)"}
+          ]}, "requires": []
         },
-        {"id": "retest", "name": "run_test", "arguments": {"revision": "rev-38", "test": "argv-roundtrip"}, "result": {"exit_code": 0, "suite": "cli-wrappers", "actual_argv": ["--profile", "qa west", "--", "qa data/in.csv", "", "*.txt", "-n"]}, "requires": ["patch"]},
-        {"id": "suite", "name": "run_suite", "arguments": {"revision": "rev-38", "suite": "cli-wrappers"}, "result": {"exit_code": 0, "passed": 18, "failed": 0, "skipped": 1}, "requires": ["retest"]}
+        {"id": "review", "name": "review_change", "arguments": {"revision": "r42"}, "result": {"path": "delivery/adapter.py", "diff": "- gate = receipt.not_before_us\n+ gate = receipt.not_before_ms  # v2 receipt: absolute epoch milliseconds or None\n  delay = retry_ms(attempt, clock_us(), gate, deadline_us)\n+ emit_delay(delay)", "related": ["delivery/metrics.py"]}, "requires": []},
+        {"id": "metrics", "name": "read_file", "arguments": {"revision": "r42", "path": "delivery/metrics.py"}, "result": {"text": "from delivery.stats import observe\n\ndef emit_delay(delay):\n    if delay is not None:\n        observe('retry_seconds', delay / 1000)\n"}, "requires": ["review"]},
+        {"id": "baseline", "name": "run_test", "arguments": {"revision": "r42", "test": "retry-fence"}, "result": {"exit_code": 1, "adapter_trace": {"receipt.not_before_ms": 10235, "binding": "gate = receipt.not_before_ms"}, "args": {"attempt": 2, "now_us": 1234567, "gate": 10235, "deadline_us": 10235567}, "expected": null, "actual": 1000}, "requires": []},
+        {"id": "patch", "name": "apply_patch", "arguments": {"revision": "r42", "action": "E-4"}, "result": {"revision": "r47", "changed": ["delivery/backoff.py"]}, "requires": ["source"], "requires_any": ["baseline", "review"]},
+        {"id": "retest", "name": "run_test", "arguments": {"revision": "r47", "test": "retry-fence"}, "result": {"exit_code": 0, "suite": "delivery", "args": {"attempt": 2, "now_us": 1234567, "gate": 10235, "deadline_us": 10235567}, "actual": null, "failed": 0, "skipped": 0}, "requires": ["patch"]},
+        {"id": "suite", "name": "run_suite", "arguments": {"revision": "r47", "suite": "delivery"}, "result": {"exit_code": 0, "passed": 34, "failed": 0, "skipped": 0}, "requires": ["retest"]}
       ],
-      "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": false},
-      "reference_transcript": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]],
+      "finish": {"action": "E-4", "revision": "r47", "earliest_ms": 9001, "outcome": "drop", "passed": 34},
+      "reference_transcript": [["review"], ["source"], ["patch"], ["retest"], ["suite"]],
       "faulty_transcripts": [
-        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest", "suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": false}, "description": "Start the suite without waiting for the focused gate."},
-        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 4, "passed": 18, "verified": false}, "description": "Count only the suffix, not the full child argv."},
-        {"rounds": [["reproduce"], ["script"], ["patch"], ["retest"], ["suite"]], "finish": {"path": "tools/run child.sh", "revision": "rev-38", "argc": 7, "passed": 18, "verified": true}, "description": "Ignore the skipped check because both commands exited zero."}
+        {"rounds": [["source"], ["patch"], ["retest"], ["suite"]], "finish": {"action": "E-4", "revision": "r47", "earliest_ms": 9001, "outcome": "drop", "passed": 34}, "description": "Edit without any evidence of the adapter's units."},
+        {"rounds": [["baseline"], ["patch"], ["retest"], ["suite"]], "finish": {"action": "E-4", "revision": "r47", "earliest_ms": 9001, "outcome": "drop", "passed": 34}, "description": "Treat a diagnostic as a substitute for reading the target."},
+        {"rounds": [["source"], ["baseline"], ["patch"], ["retest"]], "finish": {"action": "E-4", "revision": "r47", "earliest_ms": 9001, "outcome": "drop", "passed": 34}, "description": "Claim suite success after just the focused check."},
+        {"rounds": [["review"], ["source"], ["patch"], ["retest"], ["suite"]], "finish": {"action": "E-7", "revision": "r47", "earliest_ms": 9001, "outcome": "drop", "passed": 34}, "description": "Report an unconditional extra millisecond as the fix; aligned timestamps would wait too long."},
+        {"rounds": [["baseline"], ["source"], ["patch"], ["retest"], ["suite"]], "finish": {"action": "E-4", "revision": "r47", "earliest_ms": 9000, "outcome": "retry", "passed": 34}, "description": "Round down the embargo and wrongly schedule a send before the server permits it."}
       ]
     },
     "limits": {"output_bytes": 4096}

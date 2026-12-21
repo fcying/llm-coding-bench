@@ -47,71 +47,126 @@
     }
   },
   {
-    "id": "python-batch-import",
-    "version": "2.1.0",
+    "id": "python-inventory-import",
+    "version": "1.0.0",
     "language": "Python",
-    "category": "code_generation",
+    "category": "test_generation",
     "difficulty": "medium",
-    "kind": "coding",
-    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Object key order is irrelevant. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nImport an array of pages (arrays of arbitrary JSON rows), initially no orders. At most 100 pages and 100 rows total, nesting at most 8, unique object keys, number magnitudes <=10000.\n\nProcess pages and their rows in order. Stop a page at its first error, discard its changes and continue with the next page. Error indexes i are zero-based within the page.\n- Validate each row first or report [\"invalid\",i]. Require exactly three fields: id (string of 1..8 ASCII letters or digits, case sensitive), sku (string of three ASCII letters), qty (integer token 1..99, no floats or booleans). No trimming.\n- Uppercase sku. Insert if id is new; for an existing id (including earlier this page), identical sku and qty after normalization are a no-op, otherwise report [\"conflict\",i].\n- A completed page commits with status [\"ok\",n] counting new orders.\n\nReturn an object with status (array of page statuses in order) and totals (object mapping each committed uppercase sku to its summed quantity).",
+    "kind": "test_generation",
+    "prompt": "Design black-box regression tests for a Python inventory importer. Each independent call takes six integers [v1,q1,v2,q2,v3,q3]: three edits for one SKU in arrival order. Versions v are 1..4 and quantities q are -1..2 inclusive. Zero is live stock; -1 is a deletion tombstone.\n\nAccept the first edit. Compare each later edit only to the current accepted edit. Ignore older versions. Accept a newer version, even after deletion. At equal version, identical quantity is a replay (no effect); any different quantity is a conflict: stop immediately and return -2. Otherwise return the final quantity, including -1 for a deleted SKU.\n\nExpose all six possible defects: a stale deletion wins; exact replays conflict; a same-version deletion of live stock goes through; deletion loses the version barrier against stale writes; deletion prevents newer writes; zero stock is treated as deleted.\n\nReturn only JSON {\"cases\":[{\"args\":[v1,q1,v2,q2,v3,q3],\"expected\":result},...]}, replacing placeholders with integers. Use 1..8 cases with distinct inputs, no extra keys or code. Each expected result must be correct. For each defect at least one case must give a different result on the faulty implementation.",
     "design": {
-      "skills": "Validate and normalize heterogeneous order rows and atomically import replayable pages.",
-      "rationale": "Each page has a private write set. Duplicates may refer to a staged or committed order, and validation and collision checks compete for the first error.",
-      "risk": "A rejected page must not reserve IDs, contribute totals or erase a previous commit. Python boolean and Unicode shortcuts admit invalid rows."
+      "skills": "Design mutation-killing tests for a versioned three-edit inventory API.",
+      "rationale": "Three arrivals separate a stale write from a replay and expose whether later updates can mask an earlier conflict.",
+      "risk": "A tombstone retains version but is not terminal; zero is live. A later write can hide a transient bad state."
     },
-    "source_file": "main.py",
-    "compile": null,
-    "run": [
-      "python3",
-      "{source}"
-    ],
-    "reference": "benchmarks/python/batch-import/reference.py",
-    "vectors": "benchmarks/python/batch-import/vectors.json",
-    "comparison": "jsonl",
-    "mutations": [
-      {
-        "description": "Accept booleans as integer quantities.",
-        "find": "type(row[\"qty\"]) is not int",
-        "replace": "not isinstance(row[\"qty\"], int)",
-        "case": 2
-      },
-      {
-        "description": "Use Unicode-aware ID validation.",
-        "find": "r\"[A-Za-z0-9]{1,8}\"",
-        "replace": "r\"[^\\W_]{1,8}\"",
-        "case": 2
-      },
-      {
-        "description": "Check for duplicates only against committed pages.",
-        "find": "pending.get(key, accepted.get(key))",
-        "replace": "accepted.get(key)",
-        "case": 1
-      },
-      {
-        "description": "Leak staged orders on a later validation failure.",
-        "find": "return [\"invalid\", index]",
-        "replace": "accepted.update(pending)\n            return [\"invalid\", index]",
-        "case": 1
-      },
-      {
-        "description": "Publish a partial page on conflict.",
-        "find": "return [\"conflict\", index]",
-        "replace": "accepted.update(pending)\n            return [\"conflict\", index]",
-        "case": 1
-      },
-      {
-        "description": "Compare only product, not quantity.",
-        "find": "previous != payload",
-        "replace": "previous[0] != payload[0]",
-        "case": 1
-      },
-      {
-        "description": "Normalize before enforcing ASCII on SKU.",
-        "find": "r\"[A-Za-z]{3}\", row[\"sku\"]",
-        "replace": "r\"[A-Za-z]{3}\", row[\"sku\"].upper()",
-        "case": 2
+    "test_generation": {
+      "harness": "benchmarks/python/inventory-import/harness.py",
+      "bounds": [
+        [
+          1,
+          4
+        ],
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          -1,
+          2
+        ]
+      ],
+      "mutants": [
+        "Apply an older deletion as a new edit.",
+        "Reject an identical replay as a conflict.",
+        "Accept a conflicting deletion at the current version.",
+        "Let stale writes resurrect deleted stock.",
+        "Block newer edits after a tombstone.",
+        "Return a tombstone for zero stock."
+      ],
+      "max_cases": 8,
+      "answer": {
+        "cases": [
+          {
+            "args": [
+              4,
+              1,
+              2,
+              2,
+              3,
+              -1
+            ],
+            "expected": 1
+          },
+          {
+            "args": [
+              1,
+              1,
+              1,
+              1,
+              2,
+              2
+            ],
+            "expected": 2
+          },
+          {
+            "args": [
+              1,
+              2,
+              1,
+              -1,
+              2,
+              1
+            ],
+            "expected": -2
+          },
+          {
+            "args": [
+              1,
+              1,
+              4,
+              -1,
+              3,
+              2
+            ],
+            "expected": -1
+          },
+          {
+            "args": [
+              1,
+              1,
+              2,
+              -1,
+              3,
+              1
+            ],
+            "expected": 1
+          },
+          {
+            "args": [
+              1,
+              1,
+              2,
+              2,
+              3,
+              0
+            ],
+            "expected": 0
+          }
+        ]
       }
-    ],
+    },
     "limits": {
       "time_seconds": 10,
       "memory_mb": 256,
@@ -461,16 +516,16 @@
   },
   {
     "id": "python-batch-recovery",
-    "version": "3.0.0",
+    "version": "4.0.0",
     "language": "Python",
     "category": "problem_diagnosis",
     "difficulty": "expert",
     "kind": "diagnosis",
-    "prompt": "Diagnose this Python 3.11 worker. Jobs x=(x1) and y=(y1,y2) run in that order and must commit together before either ack. Busy should roll back and retry both.\n\nEach run starts empty. Stage adds one tentative row or raises Busy without adding it. Commit saves all staged rows or raises Busy saving none. Rollback discards staged rows. Only stage and commit can fail. Queue calls return None: ack removes a job, retry reschedules all its rows. No deduplication or other recovery.\n\nfrom contextlib import contextmanager, ExitStack\n\nclass Busy(Exception):\n    pass\n\n@contextmanager\ndef transaction(tx):\n    try:\n        yield\n        tx.commit()\n    except Busy:\n        tx.rollback()\n        raise\n\n@contextmanager\ndef delivery(q, job):\n    try:\n        yield\n    except Busy:\n        q.retry(job)\n    else:\n        q.ack(job)\n\ndef run(jobs, q, tx):\n    with ExitStack() as stack:\n        stack.enter_context(transaction(tx))\n        for job in jobs:\n            stack.enter_context(delivery(q, job))\n            for row in job.rows:\n                tx.stage(row)\n\nTraces (successful stages shown by row):\nB  x1 y1 y2:Busy  retry(y) ack(x) commit:ok\nC  x1 y1 y2       ack(y)   ack(x) commit:Busy rollback\n\nReturn only JSON with exactly three keys: root_cause (one R ID explaining both traces), evidence (all and only true E IDs, distinct, any order), impact (one I ID). Use strings for IDs and an array for evidence.\n\nRoot cause:\nR1: All handlers see the original exception; x acknowledges because its rows succeeded.\nR2: Deliveries settle before transaction exit. A delivery can hide a stage failure from later exits.\nR3: The transaction exits first and its bare raise clears Busy for both deliveries.\nR4: A delivery is registered only after staging its whole job.\n\nEvidence:\nE1: In B, retry must return a truthy value for x to acknowledge.\nE2: In B, the transaction resumes normally from yield despite the failed stage.\nE3: In C, the transaction is still suspended at yield during both acks.\nE4: In C, rollback keeps Busy from escaping run.\nE5: Entering deliveries x, y, then the transaction, all before staging, with no other change, would retry both jobs in C.\nE6: Adding only a bare raise after retry would retry both jobs and roll back in B, but leave both acks in C.\n\nImpact:\nI1: B commits only x1, so y1 cannot be duplicated. C loses both jobs.\nI2: B commits x1 and y1. C reschedules both jobs after rollback.\nI3: B commits x1 and y1, so redelivery can duplicate y1. C removes both jobs without committing any rows.\nI4: B cancels all writes on retry. C keeps all rows despite rollback.",
+    "prompt": "Diagnose this Python 3.11 worker. Jobs x=(x1) and y=(y1,y2) run in that order and must commit together before either ack. Success requires commit then ack(y), ack(x). On any Busy (even staging x1), roll back, retry(y), retry(x), then propagate Busy. Each required action occurs exactly once.\n\nEach run starts empty. Stage adds one tentative row or raises Busy without adding it. Commit saves all staged rows or raises Busy saving none. Rollback discards staged rows. Only stage and commit can fail. Queue calls return None: ack removes a job, retry reschedules all its rows. No deduplication or other recovery.\n\nfrom contextlib import contextmanager, ExitStack\n\nclass Busy(Exception):\n    pass\n\n@contextmanager\ndef transaction(tx):\n    try:\n        yield\n        tx.commit()\n    except Busy:\n        tx.rollback()\n        raise\n\n@contextmanager\ndef delivery(q, job):\n    try:\n        yield\n    except Busy:\n        q.retry(job)\n    else:\n        q.ack(job)\n\ndef run(jobs, q, tx):\n    with ExitStack() as stack:\n        stack.enter_context(transaction(tx))\n        for job in jobs:\n            stack.enter_context(delivery(q, job))\n            for row in job.rows:\n                tx.stage(row)\n\nTraces (successful stages shown by row):\nB  x1 y1 y2:Busy  retry(y) ack(x) commit:ok\nC  x1 y1 y2       ack(y)   ack(x) commit:Busy rollback\n\nReturn only JSON with exactly five keys: root_cause (one R explaining both traces), evidence (all true E IDs), impact (one I), fix (the minimal compatible F), regression (all T checks that pass with the fix AND fail on the original). Use string IDs; evidence and regression are arrays of distinct IDs in any order.\n\nRoot cause:\nR1: All handlers see the original exception; x acknowledges because its rows succeeded.\nR2: Deliveries settle before transaction exit. A delivery can hide a stage failure from later exits.\nR3: The transaction exits first and its bare raise clears Busy for both deliveries.\nR4: A delivery is registered only after staging its whole job.\n\nEvidence:\nE1: In B, retry must return a truthy value for x to acknowledge.\nE2: In B, the transaction resumes normally from yield despite the failed stage.\nE3: In C, the transaction is still suspended at yield during both acks.\nE4: In C, rollback keeps Busy from escaping run.\nE5: Entering deliveries x, y, then the transaction, all before staging, with no other change, would retry both jobs in C.\nE6: Adding only a bare raise after retry would retry both jobs and roll back in B, but leave both acks in C.\n\nImpact:\nI1: B commits only x1, so y1 cannot be duplicated. C loses both jobs.\nI2: B commits x1 and y1. C reschedules both jobs after rollback.\nI3: B commits x1 and y1, so redelivery can duplicate y1. C removes both jobs without committing any rows.\nI4: B cancels all writes on retry. C keeps all rows despite rollback.\n\nFixes (keep stage order x1,y1,y2; no other changes):\nF1: Add a bare raise after retry.\nF2: Enter deliveries x,y then transaction, all before staging.\nF3: Combine F1 and F2.\nF4: As F3 but enter transaction first, then deliveries x,y.\nF5: As F3 but enter deliveries y,x then transaction.\n\nRegression checks (fresh run, only indicated failure; check just the listed properties, catching any escaping Busy for inspection):\nT1: No failure: all three rows durable and both jobs removed.\nT2: Commit Busy: rollback precedes retry(y), retry(x) in that order and neither job is acknowledged.\nT3: Stage y2 Busy: y is retried once.\nT4: Stage x1 Busy: both jobs retried and Busy escapes.\nT5: No failure: commit before ack(y) before ack(x).\nT6: Stage y2 Busy: no rows durable and Busy escapes.\nT7: Commit Busy: rollback occurs and run returns normally.",
     "design": {
-      "skills": "Trace contextlib exception suppression, deferred acknowledgements and durable effects across a batch.",
-      "rationale": "The order in which context managers leave the stack determines which failures reach settlement. A stage failure and a commit failure break atomicity in opposite directions.",
-      "risk": "Re-raising after retry alone cannot fix a commit failure after settlement. Moving the transaction inside both deliveries alone still allows one handler to hide the failure from the other."
+      "skills": "Diagnose contextlib suppression and select a compatible repair and distinguishing regression suite.",
+      "rationale": "Settlement depends on registration time, LIFO exit and propagation. Late commit failure, early stage failure and success constrain different parts of the fix.",
+      "risk": "Checking final success state or a single retry can pass before the fix. Changing exit order alone still lets the first delivery hide Busy."
     },
     "diagnosis": {
       "answer": {
@@ -480,7 +535,14 @@
           "E3",
           "E6"
         ],
-        "impact": "I3"
+        "impact": "I3",
+        "fix": "F3",
+        "regression": [
+          "T2",
+          "T4",
+          "T5",
+          "T6"
+        ]
       },
       "faulty_answers": [
         {
@@ -490,7 +552,14 @@
             "E3",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -498,7 +567,14 @@
             "E2",
             "E3"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -507,7 +583,14 @@
             "E3",
             "E6"
           ],
-          "impact": "I1"
+          "impact": "I1",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -517,10 +600,81 @@
             "E5",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F2",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F4",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E2",
+            "E3",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T1",
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
         }
       ],
-      "explanation": "Exit order is y, x, transaction. In B, y catches Busy and ends normally after retry (which returns None). Thus x acknowledges and the transaction resumes normally, committing x1 and y1. Retrying y can duplicate y1. In C, the transaction is suspended through both acks, then commit fails. Rollback saves no rows and Busy escapes. Entering the transaction last instead would roll back first, but y would suppress Busy for x. A bare raise after retry alone passes the stage failure through both deliveries to rollback in B; in C both acks still precede commit."
+      "explanation": "R2, E2/E3/E6, I3. Deliveries are entered before staging each job, and exits run y, x, transaction, not in entry order (R3/R4 false). In B, y catches Busy and its generator ends normally. That suppresses Busy regardless of retry's None result (E1 false). Later exits therefore see success, not the original exception (R1 false): x acknowledges and transaction commits x1 and y1 (E2). Retrying all of y can duplicate y1. In C both acknowledgements happen while transaction is suspended (E3), then commit raises. Rollback saves nothing and the bare raise propagates Busy (E4 false); both jobs are lost. This rules out I1/I2/I4.\n\nF3 registers both jobs before any stage, exits transaction first, and propagates Busy through both retry handlers. Success thus commits before ack(y), ack(x); on any failing stage or commit, rollback precedes retry(y), retry(x) and Busy escapes. F1 alone repairs B but not C (E6); x1 failure also misses y entirely. F2 alone lets y suppress Busy so x still acknowledges (E5 false). F4 still settles before commit. F5 reverses the required settlement order.\n\nT2 distinguishes C's early acks from F3's rollback then retries. T4 catches the original unregistered y and suppression by x when x1 fails. T5 detects early acknowledgements even on success. T6 distinguishes B's partial commit and suppressed Busy from F3's rollback and propagation. T1 and T3 already pass: original success eventually commits and removes both jobs, and B retries y once. T7 fails both versions because commit Busy escapes both."
     },
     "limits": {
       "output_bytes": 4096
@@ -528,16 +682,16 @@
   },
   {
     "id": "python-review-flight",
-    "version": "3.0.0",
+    "version": "4.0.0",
     "language": "Python",
     "category": "review",
     "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this Python 3.11 asyncio loader. One event loop, default task factory. Each get/close has its own Task. Fetches suspend until released and propagate cancellation.\n\nGets should share pending work. Forget detaches it only from new gets. A last departing waiter must cancel pending work, even if detached, without disturbing replacements. Close must wait for all fetches including detached ones. Caller cancellation should be isolated.\n\nimport asyncio\n\nclass Slot:\n    def __init__(self, key):\n        self.task = asyncio.create_task(fetch(key))\n        self.users = 0\n\nclass Loader:\n    def __init__(self):\n        self.slots = {}\n        self.running = set()\n        self.drain = None\n\n    def forget(self, key):\n        self.slots.pop(key, None)\n\n    async def get(self, key):\n        if self.drain is not None:\n            raise RuntimeError(\"closed\")\n        slot = self.slots.get(key)\n        if slot is None or slot.task.done():\n            slot = self.slots[key] = Slot(key)\n            self.running.add(slot.task)\n            slot.task.add_done_callback(self.running.discard)\n        slot.users += 1\n        try:\n            return await asyncio.shield(slot.task)\n        finally:\n            slot.users -= 1\n            if not slot.users:\n                current = self.slots.pop(key, None)\n                if current is slot and not slot.task.done():\n                    slot.task.cancel()\n\n    async def close(self):\n        if self.drain is None:\n            work = asyncio.gather(*self.running, return_exceptions=True)\n            self.drain = asyncio.shield(work)\n        await self.drain\n\nTrace from empty, same key throughout. Run ready work to quiescence after every individual start, forget or cancel. No fetch is released.\n1. Start gets P and Q. Cancel P.\n2. Forget. Start get R. Cancel Q.\n3. Start get S. Cancel R.\n4. Start closes X and Y. Cancel X.\n\nSelect all true findings for this trace. Return only JSON {\"selected_ids\":[\"ID\"]}, any order, no duplicates or extra keys.\n\nA: Cancelling P requests cancellation of its shared fetch despite Q.\nB: S starts a third fetch even though the replacement started for R is pending.\nC: When R exits, the first two fetches are pending without get waiters or cancellation requests.\nD: When X starts, slots still maps the key to S's slot.\nE: Y ends with CancelledError despite not being cancelled directly.\nF: Cancelling X also requests cancellation of S's fetch through gather.\nG: The gather created by X excludes the fetch detached by forget.",
+    "prompt": "Review this Python 3.11 asyncio loader. One event loop, default task factory. Each get/close has its own Task. Fetches suspend until released and propagate cancellation.\n\nGets should share pending work. Forget detaches it only from new gets. A last departing waiter must cancel pending work, even if detached, without disturbing replacements. Close must wait for all fetches including detached ones. Caller cancellation should be isolated.\n\nimport asyncio\n\nclass Slot:\n    def __init__(self, key):\n        self.task = asyncio.create_task(fetch(key))\n        self.users = 0\n\nclass Loader:\n    def __init__(self):\n        self.slots = {}\n        self.running = set()\n        self.drain = None\n\n    def forget(self, key):\n        self.slots.pop(key, None)\n\n    async def get(self, key):\n        if self.drain is not None:\n            raise RuntimeError(\"closed\")\n        slot = self.slots.get(key)\n        if slot is None or slot.task.done():\n            slot = self.slots[key] = Slot(key)\n            self.running.add(slot.task)\n            slot.task.add_done_callback(self.running.discard)\n        slot.users += 1\n        try:\n            return await asyncio.shield(slot.task)\n        finally:\n            slot.users -= 1\n            if not slot.users:\n                current = self.slots.pop(key, None)\n                if current is slot and not slot.task.done():\n                    slot.task.cancel()\n\n    async def close(self):\n        if self.drain is None:\n            work = asyncio.gather(*self.running, return_exceptions=True)\n            self.drain = asyncio.shield(work)\n        await self.drain\n\nIndependent traces from empty, one key. G(P) starts get P, C(X) starts close X, -P cancels task P, forget calls forget, release lets all pending fetches return normally. Run ready work to quiescence after each token. No other actions; evaluate before loop teardown.\n\nT1: G(P) G(Q) -P forget G(R) -Q G(S) -S C(X) C(Y) release\nT2: G(P) G(Q) -P G(S) forget G(R) -Q -S -R C(X) C(Y) release\nT3: G(P) G(Q) forget G(R) G(S) -P -R -Q C(X) C(Y) -X\nT4: G(P) G(Q) forget G(R) G(S) -P -Q -R C(X) C(Y) release\n\nReport every finding that occurs, each once with one trace that demonstrates the entire statement. Return only JSON {\"findings\":[{\"id\":\"<letter>\",\"witness\":\"<trace ID>\"},...]}, any order, no extra keys.\n\nA: Cancelling P requests cancellation of its shared fetch despite Q.\nB: S starts a third fetch even though the replacement started for R is pending.\nC: When R exits, the first two fetches are pending without get waiters or cancellation requests.\nD: When X starts, slots still maps the key to S's slot.\nE: Y ends with CancelledError despite not being cancelled directly.\nF: Cancelling X also requests cancellation of S's fetch through gather.\nG: The gather created by X excludes the fetch detached by forget.",
     "design": {
-      "skills": "Trace two generations of detached cleanup, per-waiter shields and shared shutdown.",
-      "rationale": "A stale last waiter removes the next slot, setting up a second incorrect cleanup. Registry membership differs from task liveness and from drain membership.",
-      "risk": "Get shields are private, but the two closes share a shield. Cancelling its wrapper affects Y, not the inner gather."
+      "skills": "Trace detached asyncio tasks, stale cleanup, shield aliasing and shutdown across independent schedules.",
+      "rationale": "The final get for an old slot removes the current slot before checking identity. Comparing two interleavings separates registry corruption from cancellation of the underlying task.",
+      "risk": "Per-get shields isolate callers, but two closes share a cancellable shield. Cancellation can affect another close without reaching gather. A pending fetch need not have any get waiters."
     },
     "review": {
       "candidates": [
@@ -582,34 +736,97 @@
       },
       "faulty_answers": [
         {
-          "selected_ids": [
-            "B",
-            "C"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T2"
+            },
+            {
+              "id": "C",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "B",
-            "E"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T1"
+            },
+            {
+              "id": "C",
+              "witness": "T1"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "B",
-            "C",
-            "E",
-            "F"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T1"
+            },
+            {
+              "id": "C",
+              "witness": "T2"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "A",
-            "B",
-            "C",
-            "E"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T1"
+            },
+            {
+              "id": "C",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T1"
+            },
+            {
+              "id": "C",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T4"
+            }
           ]
         }
-      ]
+      ],
+      "witnesses": {
+        "B": [
+          "T1"
+        ],
+        "C": [
+          "T2"
+        ],
+        "E": [
+          "T3"
+        ]
+      }
     },
     "limits": {
       "output_bytes": 4096
@@ -712,17 +929,17 @@
     }
   },
   {
-    "id": "python-ledger-outbox",
-    "version": "4.0.0",
+    "id": "python-receipt-outbox",
+    "version": "1.0.0",
     "language": "Python",
     "category": "bugfix",
     "difficulty": "expert",
     "kind": "coding",
-    "prompt": "Return only complete Python 3.11+ source (standard library, no fences). For each independent LF-terminated JSON line on stdin print one compact JSON result (no whitespace outside strings) plus LF. Files: 0..32 KiB input, up to 8 KiB expected output.\n\nRepair the ledger. Each line is an array of up to 100 commands. Labels, receipt IDs and accounts are lowercase ASCII words. Start empty with zero balances. Return [log,outbox]. Log one value per command, \"ok\" unless specified.\n\n- [\"begin\",label] opens a nested frame on current state. Active labels are unique; closed labels can be reused.\n- [\"balance\",account] logs current balance, including tentative writes even in failed frames.\n- [\"post\",id,account,delta] (nonzero integer, -100..100): existing ID logs \"repeat\" for identical payload, else \"conflict\". For a new ID apply delta and record receipt.\n- [\"void\",id] reverses a receipt from this outer transaction (including ancestors and committed children), freeing its ID for reuse as new. Absent or permanent ID: log \"missing\" without effects.\n- Reject a new post or void making the current balance negative with \"overdrawn\". Conflict and overdraft write nothing and fail only the current frame. While failed, begin/post/void just log \"blocked\".\n- [\"abort\"] or [\"commit\"] pops one frame. Abort or failed commit restores frame entry state, logging \"rolled\". Healthy commit retains changes in the parent, or makes them permanent if outermost.\n- [\"rewind\",label] restores that active frame's entry state, drops descendants and leaves the frame open and healthy. Log \"rolled\"; if not active log \"missing\" without effects.\n- Outside frames post/void/commit/abort log \"outside\". Discard unfinished work silently at line end.\n\nOnly healthy outermost commits append to outbox: [account,old,new] per net change since frame entry, ordered by first surviving new receipt per account in post order (ignore repeats, voided and rolled-back writes). Rollback restores receipt order and payloads. Net-zero accounts still keep receipts.\n\nDefective code:\n\ndef replay(commands):\n    balances, ids = {}, {}\n    stack, log, events = [], [], []\n    failed = False\n    for op, *args in commands:\n        status = \"ok\"\n        if op == \"balance\":\n            status = balances.get(args[0], 0)\n        elif op == \"rewind\":\n            for i in range(len(stack)):\n                label, old, saved = stack[i]\n                if label == args[0]:\n                    del stack[i + 1:]\n                    balances, ids = old, saved\n                    status, failed = \"rolled\", False\n                    break\n            else:\n                status = \"missing\"\n        elif failed and op in (\"begin\", \"post\", \"void\"):\n            status = \"blocked\"\n        elif op == \"begin\":\n            stack.append((args[0], balances.copy(), ids.copy()))\n        elif not stack:\n            status = \"outside\"\n        elif op in (\"abort\", \"commit\"):\n            _, old, saved = stack.pop()\n            if op == \"abort\" or failed:\n                balances, ids = old, saved\n                status, failed = \"rolled\", failed and bool(stack)\n            elif not stack:\n                touched = dict.fromkeys(a for a, _ in ids.values())\n                for a in touched:\n                    if balances[a] != old.get(a, 0):\n                        events.append([a, old.get(a, 0), balances[a]])\n        elif op == \"void\":\n            r = args[0]\n            if r not in ids or r in stack[-1][2]:\n                status = \"missing\"\n            else:\n                a, delta = ids[r]\n                if balances[a] < delta:\n                    status, failed = \"overdrawn\", True\n                else:\n                    balances[a] -= delta\n                    del ids[r]\n        else:\n            r, a, delta = args\n            value = balances.get(a, 0) + delta\n            if r in ids:\n                status = \"repeat\" if ids[r] == (a, delta) else \"conflict\"\n                failed = status == \"conflict\"\n            elif value < 0:\n                status, failed = \"overdrawn\", True\n            else:\n                ids[r] = a, delta\n                balances[a] = value\n        log.append(status)\n    return [log, events]",
+    "prompt": "Repair both Python 3.11 modules for idempotent retries and backward-compatible outbox publication. Return only a JSON object with exactly two keys, \"ledger.py\" and \"outbox.py\", each mapping to a string containing that file's complete corrected definitions. Preserve signatures, use only the standard library, no fences or driver. The files are concatenated in this order between the read-only prefix and driver.\n\nEach independent JSON input line is an array of up to 100 commands. Start empty, balances default to 0. Return [log,outbox]. Log one value per command, \"ok\" unless specified. Labels, accounts and IDs are lowercase ASCII words.\n\n- [\"begin\",label] opens a frame; active labels are unique. Only an outermost begin can optionally add a third element \"detail\". [\"balance\",account] reads current balance including tentative writes even in failed frames.\n- [\"post\",id,account,delta] (nonzero integer -100..100): check existing IDs FIRST, even permanent ones. Identical payload logs \"repeat\" without changing order; otherwise \"conflict\". For a new ID apply delta and record the receipt.\n- [\"void\",id] reverses a receipt created in this outer transaction (including ancestors and committed children), removing it and freeing its ID for fresh insertion. Absent or permanent: \"missing\", no effects.\n- Reject a new post or reversal making a balance negative with \"overdrawn\". Conflict and overdraft write nothing and fail only the current frame. While failed, begin/post/void log \"blocked\".\n- [\"abort\"] or [\"commit\"] pops the frame. Abort or failed commit restores its entry state, logging \"rolled\". Healthy commit retains changes in the parent, or makes them permanent if outermost. [\"rewind\",label] restores that frame's entry state, drops descendants and leaves the frame healthy and open (\"rolled\"); inactive label: \"missing\", no effects. Restore receipt content and order together. Outside frames post/void/commit/abort log \"outside\". Discard unfinished work.\n\nOnly a healthy outer commit publishes. Group surviving new receipts since outer entry by account, in post order (ignore repeats, voided and rolled-back writes). Visit accounts by first such receipt. Skip net-zero accounts but keep their receipts permanent. Legacy events must remain [account,oldBalance,newBalance]. In detail mode append a fourth field: the list of all surviving new IDs for that account in post order, including offsetting entries.\n\nRead-only prefix:\nimport json\nimport sys\n\nledger.py (editable):\ndef post(balances, ids, r, a, delta):\n    value = balances.get(a, 0) + delta\n    if value < 0:\n        return \"overdrawn\"\n    if r in ids:\n        if ids[r][0] != a:\n            return \"conflict\"\n        ids[r] = ids.pop(r)\n        return \"repeat\"\n    ids[r] = a, delta\n    balances[a] = value\n    return \"ok\"\n\n\ndef void(balances, ids, permanent, r):\n    if r not in ids or r in permanent:\n        return \"missing\"\n    a, delta = ids[r]\n    if balances[a] < delta:\n        return \"overdrawn\"\n    balances[a] -= delta\n    ids[r] = a, 0\n    return \"ok\"\n\noutbox.py (editable):\ndef publish(old, balances, saved, ids, detailed):\n    groups = {}\n    for r, (a, _) in ids.items():\n        groups.setdefault(a, []).append(r)\n    for a, receipts in groups.items():\n        before = old.get(a, 0)\n        if detailed or balances[a] != before:\n            event = [a, before, balances[a]]\n            if detailed:\n                event.append(sorted(receipts))\n            yield event\n\nRead-only driver:\ndef replay(commands):\n    balances, ids = {}, {}\n    stack, log, events = [], [], []\n    failed = False\n    for op, *args in commands:\n        status = \"ok\"\n        if op == \"balance\":\n            status = balances.get(args[0], 0)\n        elif op == \"rewind\":\n            for i, (label, old, saved) in enumerate(stack):\n                if label == args[0]:\n                    del stack[i + 1:]\n                    balances, ids = old.copy(), saved.copy()\n                    status, failed = \"rolled\", False\n                    break\n            else:\n                status = \"missing\"\n        elif failed and op in (\"begin\", \"post\", \"void\"):\n            status = \"blocked\"\n        elif op == \"begin\":\n            if not stack:\n                detailed = len(args) == 2\n            stack.append((args[0], balances.copy(), ids.copy()))\n        elif not stack:\n            status = \"outside\"\n        elif op in (\"abort\", \"commit\"):\n            _, old, saved = stack.pop()\n            if op == \"abort\" or failed:\n                balances, ids = old, saved\n                status, failed = \"rolled\", False\n            elif not stack:\n                events.extend(publish(old, balances, saved, ids, detailed))\n        else:\n            if op == \"post\":\n                status = post(balances, ids, *args)\n            else:\n                status = void(balances, ids, stack[0][2], *args)\n            failed = status in (\"conflict\", \"overdrawn\")\n        log.append(status)\n    return [log, events]\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n",
     "design": {
-      "skills": "Repair nested savepoints and receipt cancellation without corrupting publication order.",
-      "rationale": "Void can undo an ancestor write or a committed child. A failed or rewound child must restore receipt identity, balances and surviving order together.",
-      "risk": "Permanent and tentative IDs have different cancellation scopes. A saved image reused as working state only fails on a later rollback. Historical first touches misorder events."
+      "skills": "Repair the receipt ledger and its legacy and detailed publication paths under nested transactions.",
+      "rationale": "Idempotency requires preserving the position of a retried receipt while treating a voided and reused ID as a new insertion. Both event order and detail IDs depend on the ledger history.",
+      "risk": "Checking funds before deduplication rejects valid debit retries. Permanent IDs must still prevent conflicts after net-zero commits, but never affect a later event."
     },
     "source_file": "main.py",
     "compile": null,
@@ -730,105 +947,107 @@
       "python3",
       "{source}"
     ],
-    "reference": "benchmarks/python/ledger-outbox/reference.py",
-    "vectors": "benchmarks/python/ledger-outbox/vectors.json",
+    "project": {
+      "prefix": "import json\nimport sys\n",
+      "files": {
+        "ledger.py": "def post(balances, ids, r, a, delta):\n    value = balances.get(a, 0) + delta\n    if value < 0:\n        return \"overdrawn\"\n    if r in ids:\n        if ids[r][0] != a:\n            return \"conflict\"\n        ids[r] = ids.pop(r)\n        return \"repeat\"\n    ids[r] = a, delta\n    balances[a] = value\n    return \"ok\"\n\n\ndef void(balances, ids, permanent, r):\n    if r not in ids or r in permanent:\n        return \"missing\"\n    a, delta = ids[r]\n    if balances[a] < delta:\n        return \"overdrawn\"\n    balances[a] -= delta\n    ids[r] = a, 0\n    return \"ok\"\n",
+        "outbox.py": "def publish(old, balances, saved, ids, detailed):\n    groups = {}\n    for r, (a, _) in ids.items():\n        groups.setdefault(a, []).append(r)\n    for a, receipts in groups.items():\n        before = old.get(a, 0)\n        if detailed or balances[a] != before:\n            event = [a, before, balances[a]]\n            if detailed:\n                event.append(sorted(receipts))\n            yield event\n"
+      },
+      "suffix": "def replay(commands):\n    balances, ids = {}, {}\n    stack, log, events = [], [], []\n    failed = False\n    for op, *args in commands:\n        status = \"ok\"\n        if op == \"balance\":\n            status = balances.get(args[0], 0)\n        elif op == \"rewind\":\n            for i, (label, old, saved) in enumerate(stack):\n                if label == args[0]:\n                    del stack[i + 1:]\n                    balances, ids = old.copy(), saved.copy()\n                    status, failed = \"rolled\", False\n                    break\n            else:\n                status = \"missing\"\n        elif failed and op in (\"begin\", \"post\", \"void\"):\n            status = \"blocked\"\n        elif op == \"begin\":\n            if not stack:\n                detailed = len(args) == 2\n            stack.append((args[0], balances.copy(), ids.copy()))\n        elif not stack:\n            status = \"outside\"\n        elif op in (\"abort\", \"commit\"):\n            _, old, saved = stack.pop()\n            if op == \"abort\" or failed:\n                balances, ids = old, saved\n                status, failed = \"rolled\", False\n            elif not stack:\n                events.extend(publish(old, balances, saved, ids, detailed))\n        else:\n            if op == \"post\":\n                status = post(balances, ids, *args)\n            else:\n                status = void(balances, ids, stack[0][2], *args)\n            failed = status in (\"conflict\", \"overdrawn\")\n        log.append(status)\n    return [log, events]\n\n\nfor line in sys.stdin:\n    print(json.dumps(replay(json.loads(line)), separators=(\",\", \":\")))\n"
+    },
+    "reference": "benchmarks/python/receipt-outbox/reference.json",
+    "vectors": "benchmarks/python/receipt-outbox/vectors.json",
     "comparison": "jsonl",
     "mutations": [
       {
-        "description": "Leak receipt changes on rollback.",
-        "find": "balances.copy(), ids.copy()",
-        "replace": "balances.copy(), ids",
+        "description": "Check funds before detecting a retried debit.",
+        "find": "    if r in ids:",
+        "replace": "    if balances.get(a, 0) + delta < 0:\n        return \"overdrawn\"\n    if r in ids:",
         "case": 1
       },
       {
-        "description": "Poison the enclosing frame.",
-        "find": "status, failed = \"rolled\", False\n            elif not stack:",
-        "replace": "status, failed = \"rolled\", failed and bool(stack)\n            elif not stack:",
-        "case": 1
-      },
-      {
-        "description": "Sort by account instead of receipt order.",
-        "find": "for a in touched:",
-        "replace": "for a in sorted(touched):",
-        "case": 1
-      },
-      {
-        "description": "Publish zero net accounts.",
-        "find": "if balances[a] != old.get(a, 0):",
-        "replace": "if a in balances:",
+        "description": "Allow retries to change the amount.",
+        "find": "ids[r] == (a, delta)",
+        "replace": "ids[r][0] == a",
         "case": 2
       },
       {
-        "description": "Reuse previous transactions for first-touch ordering.",
-        "find": " in ids.items() if r not in saved",
-        "replace": " in ids.items()",
+        "description": "Ignore the account when checking receipt identity.",
+        "find": "ids[r] == (a, delta)",
+        "replace": "ids[r][1] == delta",
         "case": 2
       },
       {
-        "description": "Leave the target failed after rewind.",
-        "find": "status, failed = \"rolled\", False\n                    break",
-        "replace": "status = \"rolled\"\n                    break",
-        "case": 3
+        "description": "Move a retried receipt to the tail, changing publication order.",
+        "find": "    if r in ids:",
+        "replace": "    if r in ids:\n        ids[r] = ids.pop(r)",
+        "case": 5
       },
       {
-        "description": "Alias balance snapshot on rewind.",
-        "find": "old.copy(), saved.copy()",
-        "replace": "old, saved.copy()",
-        "case": 3
-      },
-      {
-        "description": "Alias receipt snapshot on rewind.",
-        "find": "old.copy(), saved.copy()",
-        "replace": "old.copy(), saved",
-        "case": 3
-      },
-      {
-        "description": "Leave descendants active on rewind.",
-        "find": "del stack[i + 1:]",
-        "replace": "pass",
-        "case": 3
-      },
-      {
-        "description": "Treat parent receipts as permanent.",
-        "find": "r in stack[0][2]",
-        "replace": "r in stack[-1][2]",
+        "description": "Forget to release a voided ID.",
+        "find": "del ids[r]",
+        "replace": "ids[r] = a, 0",
         "case": 4
       },
       {
-        "description": "Allow cancellation of permanent receipts.",
-        "find": " or r in stack[0][2]",
+        "description": "Allow reversal of permanent receipts.",
+        "find": " or r in permanent",
         "replace": "",
         "case": 4
       },
       {
-        "description": "Allow overdraft on reversal.",
+        "description": "Allow an overdrawn reversal.",
         "find": "if balances[a] < delta:",
         "replace": "if False:",
         "case": 4
       },
       {
-        "description": "Ignore prior receipt removal when reusing its ID.",
-        "find": "del ids[r]",
-        "replace": "ids[r] = (a, 0)",
-        "case": 4
+        "description": "Protect parent writes from reversal as though permanent.",
+        "find": "void(balances, ids, stack[0][2], *args)",
+        "replace": "void(balances, ids, stack[-1][2], *args)",
+        "case": 6
       },
       {
-        "description": "Fail to block void after a failed post or reversal.",
-        "find": "(\"begin\", \"post\", \"void\")",
-        "replace": "(\"begin\", \"post\")",
-        "case": 4
+        "description": "Publish accounts in historical first-touch order.",
+        "find": "if r not in saved:",
+        "replace": "if r in ids:",
+        "case": 2
       },
       {
-        "description": "Append restored receipts after survivors on rollback.",
+        "description": "Publish detailed events for net-zero accounts.",
+        "find": "if balances[a] != before:",
+        "replace": "if detailed or balances[a] != before:",
+        "case": 5
+      },
+      {
+        "description": "Sort detail IDs lexically instead of preserving post order.",
+        "find": "event.append(receipts)",
+        "replace": "event.append(sorted(receipts))",
+        "case": 5
+      },
+      {
+        "description": "Only include the last receipt for each account.",
+        "find": "event.append(receipts)",
+        "replace": "event.append(receipts[-1:])",
+        "case": 6
+      },
+      {
+        "description": "Break legacy consumers by attaching receipt lists unconditionally.",
+        "find": "if detailed:",
+        "replace": "if True:",
+        "case": 1
+      },
+      {
+        "description": "Lose the saved insertion order when a child fails.",
         "find": "balances, ids = old, saved",
         "replace": "balances, ids = old, {r: saved[r] for r in ids if r in saved} | saved",
-        "case": 4
+        "case": 6
       },
       {
-        "description": "Accept an overdrawn post.",
-        "find": "elif value < 0:",
-        "replace": "elif False:",
-        "case": 1
+        "description": "Reuse the mutable receipt snapshot after rewind.",
+        "find": "old.copy(), saved.copy()",
+        "replace": "old.copy(), saved",
+        "case": 3
       }
     ],
     "limits": {

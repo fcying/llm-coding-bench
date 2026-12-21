@@ -1,8 +1,17 @@
 # llm-coding-bench
 
-Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 7.1.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. Do not combine 7.0 and 7.1 scores.
+Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 8.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. Do not combine v7 and v8 scores.
 
-Version 7.1 replaces `go-review-routes` with `go-review-build-cache` and `c-fence-retry` with `c-diagnose-range-remap`. It simplifies seven tasks and adds prerequisite handling to `tool-change-gate`. The other 30 tasks, including all four smoke tasks, are unchanged. Category and difficulty counts are unchanged.
+## What v8 measures
+
+Each task is worth one point. A partial repair or an incomplete finding set earns no partial credit. API and agent runs use the same grader. The four smoke tasks are unchanged.
+
+- **18 programming tasks**, including three cross-file repairs. For those repairs, return the requested module sources as a JSON object. The grader joins them in the declared order with a fixed driver into one compilation unit. It never writes model-selected paths. Other programming tasks still take a single source file.
+- **3 regression test design tasks**. Submit a bounded JSON table of distinct integer inputs and expected results, not executable code. A language-specific harness checks both correct implementations and six faulty variants. All expectations must be right and every fault must be exposed. A harness failure or disagreement between the two correct implementations is an infrastructure error.
+- **6 reviews and 3 diagnoses**. Three reviews require a valid witness for each finding. Diagnoses require a cause, the exact evidence set, impact, a fix and the exact regression set. Set order does not matter; duplicates do.
+- **10 simulated tool tasks**, including two investigations with alternative evidence paths. A correct final answer without the necessary observations does not pass. Dependent calls must wait until a later turn.
+
+Engineering diagnostics are secondary counts, not scoring weights. Program cases include failed compilations; compilation counts C/Go programs sent for execution and runtime counts programs that reached execution. Witness counts are for structured findings, and recovery counts tasks that received a simulated tool error and then passed. Completion tokens per pass divides the entire run's output (including failed tasks) by the number passed when usage is complete. Use repeated runs with identical settings to assess stability.
 
 ## Quick start
 
@@ -60,13 +69,15 @@ Each Docker build uses a temporary Buildx configuration under `tmp/` instead of 
 
 For other runs, set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
 
-Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format, with the full dataset version before the timestamp, e.g. `model_full_high_Q4_v7.1.0_20261221_153837.json` and its matching `.md`. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
+Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format, with the full dataset version before the timestamp, e.g. `model_full_high_Q4_v8.0.0_20261221_153837.json` and its matching `.md`. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
 
 Chat requests retry connection failures and HTTP 408, 429, 500, 502, 503 and 504. HTTP retries wait 1 then 2 seconds unless the server specifies `Retry-After`. All attempts, including `stream_options` fallback, share `BENCH_TIMEOUT` and a limit of three attempts per request. A retry repeats only the current turn, not completed tool calls. If the request still fails, the run stops at the first `API Error` and marks the remaining tasks as skipped.
 
 Streaming requests allow 120 seconds of read inactivity. A stalled read can trigger a retry before any response body arrives (`response_timeout`) or after only heartbeats, role metadata or reasoning (`stream_idle_timeout`). Once answer text, a refusal, a tool call fragment or a finish signal arrives, the client does not replay the turn. An incomplete SSE event also blocks replay. The overall deadline (`total_timeout`) still applies across attempts. The server may continue processing and billing an abandoned request.
 
-Retries are logged on stderr. JSON `requests[].failed_attempts` records HTTP status when available, body bytes read, and elapsed times in seconds from the start of that request, including prior retries. Failed attempts do not store partial response text. Markdown shows the last failure under **Unresolved Tasks**.
+An HTTP 200 response can still contain an upstream error. Before any answer, a structured transient code (e.g. `server_error`, `overloaded_error`, `rate_limit_exceeded` or `upstream_timeout`) uses the same backoff, `Retry-After` and shared limits as HTTP retries. A specific code takes precedence over the error type. Unknown, quota and parameter errors are not retried based on message text.
+
+Retries are logged on stderr. JSON `requests[].failed_attempts` records HTTP status, bytes read, elapsed times from the start of the request (including retries), and when available the request ID, SSE data event count and last event type. `upstream_error` keeps only type, code, parameter and a sanitized message of up to 320 characters. No partial stream is saved for failed attempts. Markdown shows the last failure under **Unresolved Tasks**. Review provider messages before sharing reports; they can contain account or request details.
 
 **Performance** shows how many requests contributed to timing measurements and how many tasks contributed to throughput averages. Observed reasoning time sums only measurable spans. JSON records a value for `reasoning_seconds` only when timing covers every request. In **Tasks**, tokens are completion tokens and reasoning share is the fraction reported as reasoning by the server.
 

@@ -6,6 +6,7 @@ import re
 import time
 
 from .api import APIError, DEFAULT_TIMEOUT, MAX_RETRIES, request_chat
+from .exercises import assemble_project, regression_cases
 from .results import reasoning_token_ratio
 from .scoring import score_diagnosis, score_review, unique_object
 
@@ -105,10 +106,13 @@ def _ready_calls(fixtures, completed):
     # Snapshot prerequisites before the batch: a sibling cannot consume a result
     # that has not yet been sent back to the model.
     for step in fixtures:
-        if step["id"] not in completed and completed.issuperset(step["requires"]):
-            yield step, step
-            for alternative in step.get("alternatives", ()):
-                yield step, alternative
+        if step["id"] in completed or not completed.issuperset(step["requires"]):
+            continue
+        if step.get("requires_any") and completed.isdisjoint(step["requires_any"]):
+            continue
+        yield step, step
+        for alternative in step.get("alternatives", ()):
+            yield step, alternative
 
 
 def _json_value(text):
@@ -259,10 +263,10 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 break
             messages.append(message)
             result["conversation"].append(_conversation_message(message))
-            if task["kind"] == "coding" and isinstance(message.get("content"), str):
+            if task["kind"] in ("coding", "test_generation") and isinstance(message.get("content"), str):
                 result["raw_answer"] = message["content"]
             if finish_reason == "length":
-                if task["kind"] == "coding" and isinstance(message.get("content"), str):
+                if task["kind"] == "coding" and "project" not in task and isinstance(message.get("content"), str):
                     try:
                         result["candidate_source"] = _candidate_source(message["content"])
                     except ValueError:
@@ -339,7 +343,9 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                                     "content": json.dumps(fixture["result"], separators=(",", ":"))}
                     messages.append(tool_message)
                     result["conversation"].append(dict(tool_message))
-                    if not (isinstance(fixture["result"], dict) and "error" in fixture["result"]):
+                    if isinstance(fixture["result"], dict) and "error" in fixture["result"]:
+                        tool_metrics["encountered_error"] = True
+                    else:
                         tool_metrics["successful_calls"] += 1
                 continue
             content = message.get("content")
@@ -351,7 +357,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 break
             if task["kind"] == "review":
                 review = task["review"]
-                result.update(score_review(content, review["answer_ids"], [c["id"] for c in review["candidates"]]))
+                result.update(score_review(content, review["answer_ids"], [c["id"] for c in review["candidates"]],
+                                           review.get("witnesses")))
             elif task["kind"] == "diagnosis":
                 result.update(score_diagnosis(content, task["diagnosis"]["answer"]))
             elif task["kind"] == "tool":
@@ -360,25 +367,37 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
                 except (ValueError, RecursionError):
                     result.update(status="Failed", reason="invalid_final_json")
                     break
-                if len(completed) == len(fixtures) and _equal_json(final, task["tool"]["finish"]):
+                goals = task["tool"].get("goals")
+                if goals is None:
+                    goals = [step["id"] for step in fixtures]
+                if completed.issuperset(goals) and _equal_json(final, task["tool"]["finish"]):
                     tool_metrics["task_completed"] = True
                     result.update(status="Passed", reason=None)
                 else:
                     result.update(status="Failed", reason="incorrect_tool_result")
-            elif task["kind"] == "coding":
-                result["raw_answer"] = content
+            elif task["kind"] in ("coding", "test_generation"):
                 try:
-                    source = _candidate_source(content)
-                except ValueError:
-                    result.update(status="Failed", reason="ambiguous_markdown_fences")
+                    if task["kind"] == "test_generation":
+                        failure = "invalid_test_cases"
+                        submission = regression_cases(task["test_generation"], _json_value(content))
+                    elif "project" in task:
+                        failure = "invalid_project_files"
+                        submission = assemble_project(task["project"], _json_value(content))
+                        submission.encode("utf-8")
+                    else:
+                        failure = "ambiguous_markdown_fences"
+                        submission = _candidate_source(content)
+                except (ValueError, RecursionError):
+                    result.update(status="Failed", reason=failure)
                     break
-                result["candidate_source"] = source
+                if task["kind"] == "coding":
+                    result["candidate_source"] = submission
                 if sandbox_runner is None:
                     result.update(status="Infrastructure Error", reason="sandbox_unavailable")
                 else:
                     sandbox_started = time.monotonic()
                     try:
-                        result.update(sandbox_runner(task, source))
+                        result.update(sandbox_runner(task, submission))
                     finally:
                         sandbox_duration += time.monotonic() - sandbox_started
             else:
@@ -398,6 +417,8 @@ def execute_task(task, connection, sandbox_runner=None, *, request=request_chat)
         result.update(status="Infrastructure Error", reason="invalid_api_response", error=str(exc))
     finally:
         result["tool_calls"] = calls
+        if task["kind"] == "test_generation" and result["status"] == "Failed" and "mutation_metrics" not in result:
+            result["mutation_metrics"] = {"killed": 0, "total": len(task["test_generation"]["mutants"])}
         if task["kind"] == "tool":
             result["tool_metrics"] = tool_metrics
         metrics = result["metrics"]

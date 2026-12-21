@@ -36,19 +36,34 @@ def replay(task, rounds, finish, choices=None):
     return result, expected
 
 
-def schedules(steps, done=frozenset()):
+def schedules(steps, done=frozenset(), *, goals=None, budget=None):
     """Enumerate ordered batches. Dependencies must finish in an earlier batch."""
-    if len(done) == len(steps):
+    if goals is None:
+        goals = steps.keys()
+    if budget is None:
+        budget = len(steps)
+    if done.issuperset(goals):
         yield []
-        return
-    ready = [key for key, step in steps.items() if key not in done and done.issuperset(step["requires"])]
-    for size in range(1, len(ready) + 1):
+    ready = [key for key, step in steps.items() if key not in done and done.issuperset(step["requires"])
+             and (not step.get("requires_any") or done.intersection(step["requires_any"]))]
+    for size in range(1, min(len(ready), budget - len(done)) + 1):
         for batch in permutations(ready, size):
             groups = {steps[key]["parallel"] for key in batch if "parallel" in steps[key]}
             if any(step.get("parallel") in groups and key not in batch for key, step in steps.items()):
                 continue
-            for rest in schedules(steps, done.union(batch)):
+            for rest in schedules(steps, done.union(batch), goals=goals, budget=budget):
                 yield [list(batch), *rest]
+
+
+def valid_paths(tool):
+    steps = {step["id"]: step for step in tool["fixtures"]}
+    return schedules(steps, goals=tool.get("goals"), budget=tool["max_calls"])
+
+
+def path_to(tool, step_id):
+    if "goals" not in tool:
+        return tool["reference_transcript"]
+    return next(path for path in valid_paths(tool) if any(step_id in batch for batch in path))
 
 
 def closure(roots, dependencies):
@@ -75,10 +90,18 @@ class ToolDatasetTests(unittest.TestCase):
                 self.assertEqual(len(schemas), len(tool["schemas"]))
                 ids = {step["id"] for step in tool["fixtures"]}
                 self.assertEqual(len(ids), len(tool["fixtures"]))
-                self.assertEqual(len(ids), tool["max_calls"])
-                self.assertCountEqual([key for group in tool["reference_transcript"] for key in group], ids)
+                if "goals" in tool:
+                    self.assertTrue(set(tool["goals"]) <= ids)
+                    self.assertTrue(tool["goals"])
+                    routes = {frozenset(key for batch in path for key in batch) for path in valid_paths(tool)}
+                    self.assertEqual(set().union(*routes), ids)
+                    self.assertGreaterEqual(sum(not any(other < route for other in routes) for route in routes), 2)
+                else:
+                    self.assertEqual(len(ids), tool["max_calls"])
+                    self.assertCountEqual([key for group in tool["reference_transcript"] for key in group], ids)
                 for step in tool["fixtures"]:
                     self.assertTrue(set(step["requires"]) <= ids - {step["id"]})
+                    self.assertTrue(set(step.get("requires_any", [])) <= ids - {step["id"]})
                     for option in [step, *step.get("alternatives", [])]:
                         schema = schemas[option["name"]]
                         args = option["arguments"]
@@ -113,7 +136,7 @@ class ToolDatasetTests(unittest.TestCase):
                 tool = task["tool"]
                 steps = {step["id"]: step for step in tool["fixtures"]}
                 variants = [[step, *step.get("alternatives", [])] for step in steps.values()]
-                paths = list(schedules(steps))
+                paths = list(valid_paths(tool))
                 self.assertIn(tool["reference_transcript"], paths)
                 if len({len(path) for path in paths}) > 1:
                     flexible_batching = True
@@ -183,9 +206,9 @@ class ToolDatasetTests(unittest.TestCase):
     def test_invalid_calls_and_missing_dependencies(self):
         for task in TASKS:
             tool = task["tool"]
-            rounds = tool["reference_transcript"]
             for step in tool["fixtures"]:
                 key = step["id"]
+                rounds = path_to(tool, key)
                 with self.subTest(task=task["id"], step=key):
                     bad_args = dict(step["arguments"])
                     field = next(iter(bad_args))
@@ -201,8 +224,8 @@ class ToolDatasetTests(unittest.TestCase):
     def test_dependent_calls_cannot_consume_sibling_results(self):
         for task in TASKS:
             tool = task["tool"]
-            rounds = tool["reference_transcript"]
             for step in tool["fixtures"]:
+                rounds = path_to(tool, step["id"])
                 for dependency in step["requires"]:
                     with self.subTest(task=task["id"], step=step["id"], dependency=dependency):
                         moved = []
@@ -214,6 +237,22 @@ class ToolDatasetTests(unittest.TestCase):
                                 moved.append(group)
                         result, _ = replay(task, moved, tool["finish"])
                         self.assertIn(result["reason"], {"unexpected_tool_call", "invalid_tool_sequence"})
+
+    def test_investigation_requires_prior_evidence_not_a_sibling_or_guessed_finish(self):
+        for task in TASKS:
+            tool = task["tool"]
+            if "goals" not in tool:
+                continue
+            for step in tool["fixtures"]:
+                if not step.get("requires_any"):
+                    continue
+                rounds = path_to(tool, step["id"])
+                first = next(i for i, batch in enumerate(rounds) if set(batch).intersection(step["requires_any"]))
+                result, _ = replay(task, rounds[:first], tool["finish"])
+                self.assertEqual(result["reason"], "incorrect_tool_result")
+                premature = rounds[:first] + [rounds[first] + [step["id"]]]
+                result, _ = replay(task, premature, tool["finish"])
+                self.assertEqual(result["reason"], "unexpected_tool_call")
 
     def test_required_parallel_groups_cannot_be_split(self):
         for task in TASKS:

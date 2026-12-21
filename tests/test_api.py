@@ -571,6 +571,8 @@ class ChatClientTests(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(caught.exception.attempts, 1)
         self.assertIn("400", str(caught.exception))
+        failure, = caught.exception.failed_attempts
+        self.assertEqual(failure["upstream_error"]["message"], "invalid parameter *")
         self.assertNotIn("secret", str(caught.exception))
 
     def test_only_structured_tool_capability_errors_are_unsupported(self):
@@ -739,6 +741,135 @@ class ChatClientTests(unittest.TestCase):
         self.assertIn("[DONE]", str(caught.exception))
         self.assertEqual(caught.exception.attempts, 1)
         self.assertEqual(len(calls), 1)
+
+    def test_transient_stream_error_before_answer_retries_with_safe_diagnostics(self):
+        calls = []
+        private = "private-key"
+        reasoning = b'data: {"choices":[{"index":0,"delta":{"reasoning_content":"private thought"}}]}\n\n'
+        error = {"error": {"type": "server_error", "code": "upstream_timeout", "debug": "private debug",
+                           "message": "bad\nprivate-key Bearer unrelated token=another " + "x" * 400}}
+        failure = b': heartbeat\n\n' + reasoning + b'event: error\ndata: ' + json.dumps(error).encode() + b'\n\n'
+
+        def respond(handler, body):
+            calls.append(body)
+            if len(calls) == 1:
+                handler.send_response(200)
+                handler.send_header("X-Request-ID", "req-123")
+                handler.send_header("Retry-After", "3")
+                handler.end_headers()
+                handler.wfile.write(failure)
+            else:
+                reply(handler, 200, b'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+                      "text/event-stream")
+
+        with (server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep") as sleep,
+              contextlib.redirect_stderr(io.StringIO()) as log):
+            result = request_chat(url, private, {"stream": True}, 10)
+        self.assertEqual(calls, [calls[0]] * 2)
+        sleep.assert_called_once_with(3)
+        self.assertIn("model_error (upstream_timeout)", log.getvalue())
+        self.assertEqual(result["response"]["choices"][0]["message"]["content"], "ok")
+        failure, = result["failed_attempts"]
+        self.assertEqual(failure["request_id"], "req-123")
+        self.assertEqual(failure["stream_events_received"], 2)
+        self.assertEqual(failure["last_event_type"], "error")
+        self.assertIsNotNone(failure["first_token_seconds"])
+        self.assertIsNone(failure["first_content_seconds"])
+        self.assertEqual(failure["upstream_error"]["code"], "upstream_timeout")
+        message = failure["upstream_error"]["message"]
+        self.assertLessEqual(len(message), 320)
+        self.assertNotIn("\n", message)
+        for value in (private, "unrelated", "another", "private thought", "private debug"):
+            self.assertNotIn(value, json.dumps(result) + log.getvalue())
+
+    def test_model_error_never_replays_after_output_or_unterminated_event(self):
+        terminal = b'data: {"error":{"type":"server_error"}}\n\n'
+        calls = []
+
+        def respond(handler, body):
+            calls.append(body)
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep") as sleep:
+            for delta in ({"content": "partial"}, {"refusal": "no"}, {"tool_calls": [{"index": 0, "id": "call"}]},
+                          {"function_call": {"name": "edit"}}, {}):
+                choice = {"index": 0, "delta": delta}
+                if not delta:
+                    choice["finish_reason"] = "stop"
+                stream = b'data: ' + json.dumps({"choices": [choice]}).encode() + b'\n\n' + terminal
+                with self.subTest(delta=delta), self.assertRaises(APIError) as caught:
+                    request_chat(url, "", {"stream": True}, 10)
+                self.assertEqual(caught.exception.attempts, 1)
+                self.assertFalse(caught.exception.failed_attempts[0]["pre_answer"])
+            stream = terminal.rstrip()
+            with self.assertRaises(APIError) as caught:
+                request_chat(url, "", {"stream": True}, 10)
+            self.assertEqual(caught.exception.attempts, 1)
+            self.assertEqual(len(calls), 6)
+            sleep.assert_not_called()
+
+    def test_structured_errors_obey_deadline_attempt_limit_and_permanent_codes(self):
+        def respond(handler, body):
+            reply(handler, 200, response)
+
+        with server_for(handler_for(respond)) as url, patch("llm_coding_bench.api.time.sleep") as sleep:
+            response = b'{"error":{"type":"overloaded_error","request_id":"req-789"}}'
+            with self.assertRaises(APIError) as exhausted:
+                request_chat(url, "", {"stream": True}, 10)
+            self.assertEqual(exhausted.exception.attempts, 3)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])
+            self.assertEqual(exhausted.exception.failed_attempts[-1]["request_id"], "req-789")
+            sleep.reset_mock()
+            with self.assertRaises(APIError) as limited:
+                request_chat(url, "", {}, 0.8)
+            self.assertEqual(limited.exception.attempts, 1)
+            for detail in ({"type": "server_error", "code": "insufficient_quota"},
+                           {"message": "temporarily_unavailable"}, {"code": "unknown"},
+                           {"type": "server_error", "param": "model"}, {"type": "authentication_error"}):
+                response = json.dumps({"error": detail}).encode()
+                with self.subTest(detail=detail), self.assertRaises(APIError) as permanent:
+                    request_chat(url, "", {}, 10)
+                self.assertEqual(permanent.exception.reason, "model_error")
+                self.assertEqual(permanent.exception.attempts, 1)
+            sleep.assert_not_called()
+
+    def test_responses_failure_and_incomplete_events_keep_only_error_fields(self):
+        def respond(handler, body):
+            reply(handler, 200, stream, "text/event-stream")
+
+        with server_for(handler_for(respond)) as url:
+            for event, payload, code in (
+                ("response.failed", {"error": {"code": "bad_request", "message": "bad secret"}}, "bad_request"),
+                ("response.incomplete", {"incomplete_details": {"reason": "max_output_tokens"}}, "max_output_tokens"),
+                ("response.failed", {"error": {"code": "server_error"}, "output": ["partial"]}, "server_error"),
+            ):
+                stream = b'data: ' + json.dumps({"type": event, "response": payload}).encode() + b'\n\n'
+                with self.subTest(event=event), self.assertRaises(APIError) as caught:
+                    request_chat(url, "secret", {"stream": True}, 10)
+                failure, = caught.exception.failed_attempts
+                self.assertEqual(failure["last_event_type"], event)
+                self.assertEqual(failure["upstream_error"]["code"], code)
+                self.assertNotIn("secret", json.dumps(failure))
+                self.assertNotIn("partial", json.dumps(failure))
+
+    def test_bare_sse_error_and_http_error_keep_diagnostics_without_credentials(self):
+        def respond(handler, body):
+            handler.send_response(status)
+            handler.send_header("X-Request-Id", "request-private-key")
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+
+        with server_for(handler_for(respond)) as url:
+            for status, data in ((200, b'event: error\ndata: {"type":"invalid_request_error","code":"blocked"}\n\n'),
+                                 (503, b'{"error":{"type":"server_error","code":"blocked"}}')):
+                with self.subTest(status=status), self.assertRaises(APIError) as caught:
+                    request_chat(url, "private-key", {"stream": True}, 10, retries=0)
+                failure, = caught.exception.failed_attempts
+                self.assertEqual(failure["upstream_error"]["code"], "blocked")
+                self.assertNotIn("private-key", failure["request_id"])
+                if status == 200:
+                    self.assertEqual(failure["last_event_type"], "error")
 
     def test_model_error_is_not_retried(self):
         calls = []

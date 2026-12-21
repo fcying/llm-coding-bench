@@ -166,100 +166,116 @@
     }
   },
   {
-    "id": "c-escaped-link",
-    "version": "2.1.0",
+    "id": "c-link-octet-tests",
+    "version": "1.0.0",
     "language": "C",
-    "category": "code_generation",
+    "category": "test_generation",
     "difficulty": "expert",
-    "kind": "coding",
-    "prompt": "Write a C11 serial decoder. Concatenate 0..64 LF-terminated chunks, each containing 0..64 bytes as consecutive two-digit hex pairs (either case, no spaces, well formed).\n\nScan for raw 7E, skipping other bytes. After this sync decode channel C (0..3), sequence S (0..255), length L (0..8), L payload bytes and one check byte, all single-byte values. Their decoded sum including check must be zero modulo 256. In these fields raw 7D must begin 7D 5D (decodes to 7D) or 7D 5E (7E). Other bytes, even raw 7E, decode literally. Chunk boundaries have no effect, even inside an escape.\n\nValid: consume through check, including internal syncs. Invalid for any reason (including truncation at EOF): print BAD once and resume scanning just after the original sync, even within already examined bytes. Repeat until no sync remains.\n\nEach channel remembers its last accepted data, initially none. For valid packets use the first matching rule:\n- L=0: forget that channel's data regardless of S; print RESET C.\n- No data remembered or S follows the remembered sequence modulo 256: remember this data; print DATA C S HEX.\n- Same S and identical decoded payload: print DUP C.\n- Otherwise print GAP C.\nBAD, DUP and GAP never change memory. Print one line per event, single spaces between fields, canonical decimal C and S. HEX is one field of concatenated uppercase two-digit bytes, e.g. DATA 0 255 7E7D00.\n\nUse only standard C11, stdin and stdout. End each output line with LF. Return the complete source as plain text without Markdown fences.",
+    "kind": "test_generation",
+    "prompt": "Design black-box regression tests for a C11 radio driver's retransmission API int octet(int seq, int n, int a, int b, int k). Each call is independent. All numbers below are decimal. Use 120..131 for seq, 0..2 for n, 120..129 for each of a and b, and 0..11 for k (inclusive).\n\nThe unencoded body is seq, n, the first n bytes of [a,b], then one check byte. Ignore unused payload slots. The sum of all body bytes including check must be zero modulo 256; check is in 0..255. Encode every body byte once: replace 125 by the pair 125 93 and 126 by 125 94; copy all others. Put a single raw 126 before and after the encoded body. Return the byte at zero-based wire index k (including flags and escape bytes), or -1 past the end.\n\nExpose all six single faults: sequence sent raw; payload 125 sent raw; unused payload slots included in the check sum; check computed over encoded instead of original preceding body bytes (excluding flags); check sent raw; one extra closing flag. Each fault must change at least one tested return value.\n\nReturn only JSON of the form {\"cases\":[{\"args\":[seq,n,a,b,k],\"expected\":value}]} with 1..6 distinct input tuples, integer arguments and exact integer results. No extra keys or code.",
     "design": {
-      "skills": "Raw stream resynchronization, variable-width escapes, checksum validation and per-channel replay memory.",
-      "rationale": "A speculative decode may cover other packet starts. Only a validated packet commits its wire span; only accepted data advances its channel.",
-      "risk": "Nest packets inside both valid and corrupt payloads. Exercise quoted header/check bytes, overlapping candidates at EOF and decoded duplicates with different wire images."
+      "skills": "Designing discriminating indexed probes for byte stuffing, length-dependent checksum coverage and end-of-frame handling.",
+      "rationale": "A faulty frame is not enough: the requested wire position must expose the error. Quoting 125 preserves the first octet, and the check position depends on every preceding expansion.",
+      "risk": "The witnesses observe a sequence suffix, a payload suffix, a short-body check, a check after an expanded header, an escaped check prefix and the first missing byte. The maximum frame needs at most eleven bytes before the extra-flag fault."
     },
-    "source_file": "main.c",
-    "compile": [
-      "cc",
-      "-std=c11",
-      "-O2",
-      "-o",
-      "{artifact}",
-      "{source}"
-    ],
-    "run": [
-      "{artifact}"
-    ],
-    "reference": "benchmarks/c/escaped-link/reference.c",
-    "vectors": "benchmarks/c/escaped-link/vectors.json",
-    "mutations": [
-      {
-        "description": "Deduplicate by sequence alone.",
-        "find": "seq == prev->seq && size == prev->size &&\n        memcmp(prev->payload, p + 3, size) == 0",
-        "replace": "seq == prev->seq",
-        "case": 3
-      },
-      {
-        "description": "Do not wrap the expected sequence.",
-        "find": "(prev->seq + 1) % 256",
-        "replace": "prev->seq + 1",
-        "case": 2
-      },
-      {
-        "description": "Reset every channel.",
-        "find": "prev->size = 0;",
-        "replace": "memset(last, 0, sizeof last);",
-        "case": 4
-      },
-      {
-        "description": "Reject a literal sync in the middle of a valid packet.",
-        "find": "if (v == 0x7d) {",
-        "replace": "if (v == 0x7e) return 0;\n        if (v == 0x7d) {",
-        "case": 5
-      },
-      {
-        "description": "Deliver a structurally complete packet without validating the checksum.",
-        "find": "if (sum % 256 != 0) return 0;",
-        "replace": "",
-        "case": 6
-      },
-      {
-        "description": "Stop on the first invalid packet when not enough bytes remain for the longest possible packet.",
-        "find": "puts(\"BAD\");",
-        "replace": "puts(\"BAD\");\n            if (end - pos < 24) break;",
-        "case": 7
-      },
-      {
-        "description": "Accept other escape suffixes whenever adding 0x20 fits in a byte.",
-        "find": "if (v != 0x5d && v != 0x5e) return 0;",
-        "replace": "if (v > 0xdf) return 0;",
-        "case": 12
-      },
-      {
-        "description": "Search only after the nominal header on framing errors.",
-        "find": "if (!next) {",
-        "replace": "if (!next) {\n            pos += 3;",
-        "case": 8
-      },
-      {
-        "description": "Advance sequence on a gap, losing the prior replay identity.",
-        "find": "printf(\"GAP %d\\n\", channel);",
-        "replace": "prev->seq = p[1];\n        printf(\"GAP %d\\n\", channel);",
-        "case": 3
-      },
-      {
-        "description": "Keep comparing retries against the first payload after advancing the sequence.",
-        "find": "prev->seq = p[1];\n    prev->size = p[2];\n    memcpy(prev->payload, p + 3, size);",
-        "replace": "prev->seq = p[1];\n    if (!prev->size) memcpy(prev->payload, p + 3, size);\n    prev->size = p[2];",
-        "case": 14
-      },
-      {
-        "description": "Use a literal sync instead of 5E as the second legal escape suffix.",
-        "find": "v != 0x5d && v != 0x5e",
-        "replace": "v != 0x5d && v != 0x7e",
-        "case": 2
+    "test_generation": {
+      "harness": "benchmarks/c/link-octet-tests/harness.c",
+      "bounds": [
+        [
+          120,
+          131
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          120,
+          129
+        ],
+        [
+          120,
+          129
+        ],
+        [
+          0,
+          11
+        ]
+      ],
+      "mutants": [
+        "Skip sequence escaping.",
+        "Pass through payload escape markers.",
+        "Sum both payload slots regardless of length.",
+        "Sum stuffed body bytes instead of decoded fields.",
+        "Bypass quoting for the check byte.",
+        "Append a second closing flag."
+      ],
+      "max_cases": 6,
+      "answer": {
+        "cases": [
+          {
+            "args": [
+              125,
+              1,
+              120,
+              120,
+              2
+            ],
+            "expected": 93
+          },
+          {
+            "args": [
+              120,
+              2,
+              121,
+              125,
+              5
+            ],
+            "expected": 93
+          },
+          {
+            "args": [
+              120,
+              1,
+              122,
+              123,
+              4
+            ],
+            "expected": 13
+          },
+          {
+            "args": [
+              126,
+              1,
+              124,
+              120,
+              5
+            ],
+            "expected": 5
+          },
+          {
+            "args": [
+              130,
+              0,
+              120,
+              120,
+              3
+            ],
+            "expected": 125
+          },
+          {
+            "args": [
+              120,
+              2,
+              120,
+              120,
+              7
+            ],
+            "expected": -1
+          }
+        ]
       }
-    ],
+    },
     "limits": {
       "time_seconds": 10,
       "memory_mb": 256,
@@ -267,17 +283,17 @@
     }
   },
   {
-    "id": "c-file-extent",
-    "version": "2.1.0",
+    "id": "c-extent-planner",
+    "version": "1.0.0",
     "language": "C",
     "category": "bugfix",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Repair this C11 program. stdin: 0..128 independent LF-terminated lines MODE SIZE OFFSET COUNT UNIT (single spaces). MODE is R or W. Decimal SIZE, |OFFSET| and COUNT are 0..18446744073709551615; UNIT is decimal 1..65536. Only OFFSET may be negative. No plus signs or leading zeros; zero is 0.\n\nUse mathematical byte counts. START = OFFSET if nonnegative, else SIZE + OFFSET. Require 0 <= START <= SIZE even if COUNT=0. AVAILABLE = SIZE - START. For R, ACTUAL = min(COUNT*UNIT, AVAILABLE), including partial units. For W, ACTUAL = COUNT*UNIT and must fit in AVAILABLE.\n\nPrint RANGE for invalid START or oversized writes, else OK START ACTUAL (single spaces, canonical decimal). Use only the C standard library. Write only these lines to stdout, each ending in LF. Return complete source as plain text without Markdown fences.\n\n#include <stdio.h>\n#include <stdlib.h>\n\ntypedef unsigned long long Size;\n\nstatic void resolve(char mode, Size size, const char *offset, Size count, Size unit) {\n    int relative = offset[0] == '-';\n    Size distance = strtoull(offset + relative, NULL, 10);\n    if (distance >= size) {\n        puts(\"RANGE\");\n        return;\n    }\n    Size start = relative ? size - distance : distance;\n    Size available = size - start;\n    Size actual = count * unit;\n    if (start + actual > size) {\n        if (mode == 'W') {\n            puts(\"RANGE\");\n            return;\n        }\n        actual = available;\n    }\n    printf(\"OK %llu %llu\\n\", start, actual);\n}\n\nint main(void) {\n    char mode, offset[22];\n    Size size, count, unit;\n    while (scanf(\" %c%llu%21s%llu%llu\", &mode, &size, offset, &count, &unit) == 5)\n        resolve(mode, size, offset, count, unit);\n    return 0;\n}\n",
+    "prompt": "Repair both C11 storage helpers without changing their APIs. Input: 0..128 LF-terminated lines MODE SIZE OFFSET COUNT UNIT (single spaces). MODE is R or W. SIZE, OFFSET magnitude and COUNT are decimal 0..18446744073709551615; UNIT is 1..65536. Only OFFSET may have a minus sign. No plus signs or leading zeros except zero itself.\n\nlocate: unsigned text is a byte position; -D means SIZE minus D (legacy -0 means EOF). Accept [0,SIZE], even for empty files. Validate even for zero transfers.\nplan: available is the number of bytes from that position to EOF. Request COUNT times UNIT bytes mathematically. Reads return the smaller of the request and available, including partial units. Writes must fit in full or fail.\nBoth functions return 1 and set their output on success, or 0 leaving it untouched on failure. The driver retains both outputs across lines: bad offsets skip plan; failed writes retain bytes but still update start.\n\nReturn only a JSON object mapping \"locate.c\" and \"plan.c\" to strings containing their full corrected definitions. No extra keys or fences. Use standard C11 only. Files are joined in the order below.\n\nRead-only API:\n#include <stdio.h>\n#include <stdlib.h>\n\ntypedef unsigned long long Size;\nint locate(Size size, const char *offset, Size *start);\nint plan(char mode, Size available, Size count, Size unit, Size *bytes);\n\nlocate.c:\nint locate(Size size, const char *offset, Size *start) {\n    int back = offset[0] == '-';\n    Size distance = strtoull(offset + back, NULL, 10);\n    *start = back && distance ? size - distance : distance;\n    return distance < size;\n}\n\nplan.c:\nint plan(char mode, Size available, Size count, Size unit, Size *bytes) {\n    *bytes = count * unit;\n    if (*bytes > available) {\n        if (mode == 'W') return 0;\n        *bytes = available / unit * unit;\n    }\n    return 1;\n}\n\nRead-only driver:\nint main(void) {\n    Size size, count, unit, start = 0, bytes = 0;\n    char mode, offset[22];\n    while (scanf(\" %c%llu%21s%llu%llu\", &mode, &size, offset, &count, &unit) == 5) {\n        int found = locate(size, offset, &start);\n        int ok = found && plan(mode, size - start, count, unit, &bytes);\n        printf(\"%s %llu %llu\\n\", !found ? \"OFFSET\" : ok ? \"OK\" : \"SPACE\", start, bytes);\n    }\n    return 0;\n}\n",
     "design": {
-      "skills": "Full-width offset magnitudes, checked scaling and byte-accurate clipping.",
-      "rationale": "The starting position can be representable even when neither the requested byte count nor the exclusive end fits in 64 bits.",
-      "risk": "Check exact multiples and partial units at EOF, overflow in each operation independently and negative offsets beyond the signed range."
+      "skills": "Repairing cooperating C interfaces, unsigned bounds, legacy offset spelling and output-parameter stability.",
+      "rationale": "The cursor and length commit separately. Rejecting a write must not undo a valid seek, and neither helper may clobber its own cached result on failure.",
+      "risk": "Exercise empty files, both EOF spellings, a full negative magnitude, partial reads, exact writes and products wrapping to zero or a small value. Include failures after nonzero results."
     },
     "source_file": "main.c",
     "compile": [
@@ -291,43 +307,61 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/c/file-extent/reference.c",
-    "vectors": "benchmarks/c/file-extent/vectors.json",
+    "reference": "benchmarks/c/extent-planner/reference.json",
+    "vectors": "benchmarks/c/extent-planner/vectors.json",
     "mutations": [
       {
-        "description": "Reject both endpoint offsets of full file magnitude.",
+        "description": "Reject offsets equal in magnitude to file size.",
         "find": "distance > size",
         "replace": "distance >= size",
         "case": 2
       },
       {
-        "description": "Check for crossing EOF with a wrapped unsigned end position.",
-        "find": "count > available / unit",
-        "replace": "start + count * unit > size",
+        "description": "Normalize legacy negative zero to absolute zero.",
+        "find": "*start = back ?",
+        "replace": "*start = back && distance ?",
+        "case": 2
+      },
+      {
+        "description": "Clear the cached cursor on bad offsets.",
+        "find": "if (distance > size) return 0;",
+        "replace": "if (distance > size) { *start = 0; return 0; }",
         "case": 3
       },
       {
-        "description": "Use remaining space but allow the requested byte count to wrap first.",
+        "description": "Allow transfer size to wrap before comparison.",
         "find": "count > available / unit",
         "replace": "count * unit > available",
         "case": 4
       },
       {
-        "description": "Drop the partial last unit when clipping a read.",
-        "find": "actual = available;",
-        "replace": "actual = available / unit * unit;",
+        "description": "Truncate a clipped read to whole units.",
+        "find": "*bytes = available;",
+        "replace": "*bytes = available / unit * unit;",
         "case": 1
       },
       {
-        "description": "Silently shorten writes with at least one byte remaining.",
-        "find": "mode == 'W'",
-        "replace": "mode == 'W' && available == 0",
+        "description": "Publish the rejected write length.",
+        "find": "if (mode == 'W') return 0;",
+        "replace": "if (mode == 'W') { *bytes = count * unit; return 0; }",
+        "case": 3
+      },
+      {
+        "description": "Treat exact fits as oversized.",
+        "find": "count > available / unit",
+        "replace": "count >= available / unit",
         "case": 1
       },
       {
-        "description": "Extend a successful write to the end of the file.",
-        "find": "} else actual = count * unit;",
-        "replace": "} else if (mode == 'W' && count > 0) actual = available;\n    else actual = count * unit;",
+        "description": "Silently clip nonempty writes.",
+        "find": "if (mode == 'W')",
+        "replace": "if (mode == 'W' && !available)",
+        "case": 1
+      },
+      {
+        "description": "Lose the high bit of the offset magnitude.",
+        "find": "strtoull(offset + back, NULL, 10)",
+        "replace": "strtoull(offset + back, NULL, 10) & 0x7fffffffffffffffULL",
         "case": 5
       }
     ],
@@ -335,6 +369,14 @@
       "time_seconds": 10,
       "memory_mb": 256,
       "output_bytes": 65536
+    },
+    "project": {
+      "prefix": "#include <stdio.h>\n#include <stdlib.h>\n\ntypedef unsigned long long Size;\nint locate(Size size, const char *offset, Size *start);\nint plan(char mode, Size available, Size count, Size unit, Size *bytes);\n",
+      "files": {
+        "locate.c": "int locate(Size size, const char *offset, Size *start) {\n    int back = offset[0] == '-';\n    Size distance = strtoull(offset + back, NULL, 10);\n    *start = back && distance ? size - distance : distance;\n    return distance < size;\n}\n",
+        "plan.c": "int plan(char mode, Size available, Size count, Size unit, Size *bytes) {\n    *bytes = count * unit;\n    if (*bytes > available) {\n        if (mode == 'W') return 0;\n        *bytes = available / unit * unit;\n    }\n    return 1;\n}\n"
+      },
+      "suffix": "int main(void) {\n    Size size, count, unit, start = 0, bytes = 0;\n    char mode, offset[22];\n    while (scanf(\" %c%llu%21s%llu%llu\", &mode, &size, offset, &count, &unit) == 5) {\n        int found = locate(size, offset, &start);\n        int ok = found && plan(mode, size - start, count, unit, &bytes);\n        printf(\"%s %llu %llu\\n\", !found ? \"OFFSET\" : ok ? \"OK\" : \"SPACE\", start, bytes);\n    }\n    return 0;\n}\n"
     }
   },
   {
@@ -582,16 +624,16 @@
   },
   {
     "id": "c-diagnose-range-remap",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "language": "C",
     "category": "problem_diagnosis",
     "difficulty": "hard",
     "kind": "diagnosis",
-    "prompt": "Diagnose this C11 extent map. put(l,h,p) replaces [l,h): logical byte x there must map to physical byte p+x-l. All other mappings must survive. A read [a,b) calls get for each byte in increasing order. Each trace starts empty. All inputs satisfy 0 <= l < h <= 16, 0 <= p <= 99.\n\ntypedef struct { int lo, hi, p; } Run;\nstatic Run map[16];\nstatic int n;\n\nvoid put(int l, int h, int p) {\n    Run out[16];\n    int m = 0;\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.hi <= l || h <= r.lo) out[m++] = r;\n        else {\n            if (r.lo < l) out[m++] = (Run){r.lo, l, r.p};\n            if (h < r.hi) out[m++] = (Run){h, r.hi, r.p + h - l};\n        }\n    }\n    out[m++] = (Run){l, h, p};\n    for (int i = 0; i < m; ++i) map[i] = out[i];\n    n = m;\n}\n\nint get(int x) {\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.lo <= x && x < r.hi) return r.p + x - r.lo;\n    }\n    return -1;\n}\n\nObserved reads after the listed puts:\nA: put(2,10,40); put(10,13,80); put(6,8,20); read [7,11) -> 21 42 43 80\nB: put(1,5,10); put(5,12,60); put(3,7,30); read [2,9) -> 11 30 31 32 33 64 65\n\nReturn only a JSON object with string IDs: root_cause (one ID explaining both failures), evidence (array of all and only true statements, any order, no duplicates), impact (one ID).\n\nRoot cause:\nR1: Touching runs are treated as overlapping.\nR2: Right fragments advance p by the replacement length instead of the distance from the old run start to h.\nR3: Left fragments inherit the replacement's p.\nR4: Lookup treats the upper bound as inclusive.\n\nEvidence:\nE1: Just before A's final put, get(8) is 46.\nE2: A's second put enters the overlap branch for [2,10).\nE3: After A, get(4) equals get(8).\nE4: B's last put leaves a run [1,3) with p=10.\nE5: B's read should end with 63 64 under the contract.\nE6: Each read first deviates at the final put's h.\n\nImpact: Continue A with put(7,9,90). What does this code read at [6,11)?\nI1: 20 90 91 43 80\nI2: 20 90 91 47 80\nI3: 20 90 91 44 80\nI4: 20 90 91 42 80",
+    "prompt": "Diagnose this C11 extent map. put(l,h,p) replaces [l,h): logical byte x there must map to physical byte p+x-l. All other mappings must survive. Unmapped bytes read as -1. A read [a,b) calls get for each byte in increasing order. Each trace starts empty. All inputs satisfy 0 <= l < h <= 16, 0 <= p <= 99.\n\ntypedef struct { int lo, hi, p; } Run;\nstatic Run map[16];\nstatic int n;\n\nvoid put(int l, int h, int p) {\n    Run out[16];\n    int m = 0;\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.hi <= l || h <= r.lo) out[m++] = r;\n        else {\n            if (r.lo < l) out[m++] = (Run){r.lo, l, r.p};\n            if (h < r.hi) out[m++] = (Run){h, r.hi, r.p + h - l};\n        }\n    }\n    out[m++] = (Run){l, h, p};\n    for (int i = 0; i < m; ++i) map[i] = out[i];\n    n = m;\n}\n\nint get(int x) {\n    for (int i = 0; i < n; ++i) {\n        Run r = map[i];\n        if (r.lo <= x && x < r.hi) return r.p + x - r.lo;\n    }\n    return -1;\n}\n\nObserved reads after the listed puts:\nA: put(2,10,40); put(10,13,80); put(6,8,20); read [7,11) -> 21 42 43 80\nB: put(1,5,10); put(5,12,60); put(3,7,30); read [2,9) -> 11 30 31 32 33 64 65\n\nReturn only a JSON object with five keys. Use one string ID each for root_cause (explains both failures), impact and fix. Use arrays of all qualifying string IDs for evidence (all true statements) and regression, any order, no duplicates.\n\nRoot cause:\nR1: Touching runs are treated as overlapping.\nR2: Right fragments advance p by the replacement length instead of the distance from the old run start to h.\nR3: Left fragments inherit the replacement's p.\nR4: Lookup treats the upper bound as inclusive.\n\nEvidence:\nE1: Just before A's final put, get(8) is 46.\nE2: A's second put enters the overlap branch for [2,10).\nE3: After A, get(4) equals get(8).\nE4: B's last put leaves a run [1,3) with p=10.\nE5: B's read should end with 63 64 under the contract.\nE6: Each read first deviates at the final put's h.\n\nImpact: Continue A with put(7,9,90). What does this code read at [6,11)?\nI1: 20 90 91 43 80\nI2: 20 90 91 47 80\nI3: 20 90 91 44 80\nI4: 20 90 91 42 80\n\nFix: Replace only r.p + h - l in put. Which expression preserves the contract for every legal trace?\nF1: r.p + h - (l > r.lo ? l : r.lo)\nF2: p + h - l\nF3: r.p + h - r.lo\nF4: r.p + h - r.lo - 1\n\nRegression: Select all fresh traces whose final read differs between this code and the correct fix. Each triple is a put, followed by one read.\nT1: (1,10,50) (4,7,30) read [2,7)\nT2: (4,11,60) (2,6,30) read [5,8)\nT3: (4,12,50) (4,7,90) read [6,9)\nT4: (2,10,40) (6,8,20) (7,9,90) read [8,10)\nT5: (2,12,40) (4,6,10) (4,7,20) read [6,9)\nT6: (0,9,70) (3,5,20) read [5,7)",
     "design": {
       "skills": "Half-open overlap, source displacement and propagation through successive splits.",
       "rationale": "An interior replacement and a replacement crossing two runs shift the surviving right fragment in opposite directions. A further cut compounds the first error.",
-      "risk": "Track physical origins, not just logical endpoints. Compare per-byte mappings before and after each put; adjacency must preserve both origins."
+      "risk": "Distinguish clipping errors from observable read errors. Two wrong displacements can cancel on a surviving suffix, and the read may exclude every affected byte."
     },
     "diagnosis": {
       "answer": {
@@ -602,7 +644,13 @@
           "E4",
           "E6"
         ],
-        "impact": "I3"
+        "impact": "I3",
+        "fix": "F3",
+        "regression": [
+          "T2",
+          "T4",
+          "T6"
+        ]
       },
       "faulty_answers": [
         {
@@ -613,7 +661,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R3",
@@ -623,7 +677,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R4",
@@ -633,7 +693,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -643,7 +709,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I1"
+          "impact": "I1",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -653,7 +725,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I2"
+          "impact": "I2",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -663,7 +741,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I4"
+          "impact": "I4",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -672,7 +756,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -683,7 +773,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -692,7 +788,13 @@
             "E4",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -701,7 +803,13 @@
             "E3",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -712,7 +820,13 @@
             "E5",
             "E6"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
         },
         {
           "root_cause": "R2",
@@ -721,10 +835,160 @@
             "E3",
             "E4"
           ],
-          "impact": "I3"
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F1",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F2",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F4",
+          "regression": [
+            "T2",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T1",
+            "T2",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T3",
+            "T4",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4",
+            "T5",
+            "T6"
+          ]
+        },
+        {
+          "root_cause": "R2",
+          "evidence": [
+            "E1",
+            "E3",
+            "E4",
+            "E6"
+          ],
+          "impact": "I3",
+          "fix": "F3",
+          "regression": [
+            "T2",
+            "T4"
+          ]
         }
       ],
-      "explanation": "A initially maps 8,9 to 46,47. The cut leaves [2,6) at 40 and writes 20,21 at 6,7. The right run starts at 40+(8-6)=42 instead of 40+(8-2)=46, so 8 aliases 4 and the read is 21 42 43 80 instead of 21 46 47 80. [10,13) only touches [2,10) and stays disjoint from the cut. B keeps [1,3) at 10 and writes 30..33 at 3..6. Its right run starts at 60+(7-3)=64 instead of 60+(7-5)=62, so 7,8 read 64,65 instead of 62,63. Both errors start at h. Touching runs bypass clipping, left origins are unchanged and get excludes hi. Continuing A, 6 retains 20, 7,8 become 90,91, and 9 now reads 42+(9-7)=44 rather than the required 47. Byte 10 still reads 80."
+      "explanation": "A initially maps 8,9 to 46,47. The cut leaves [2,6) at 40 and writes 20,21 at 6,7. The right run starts at 40+(8-6)=42 instead of 40+(8-2)=46, so 8 aliases 4 and the read is 21 42 43 80 instead of 21 46 47 80. [10,13) only touches [2,10) and stays disjoint from the cut. B keeps [1,3) at 10 and writes 30..33 at 3..6. Its right run starts at 60+(7-3)=64 instead of 60+(7-5)=62, so 7,8 read 64,65 instead of 62,63. Both errors start at h. Touching runs bypass clipping, left origins are unchanged and get excludes hi. Continuing A, 6 retains 20, 7,8 become 90,91, and 9 now reads 42+(9-7)=44 rather than the required 47. Byte 10 still reads 80. At h the old physical address is r.p + (h - r.lo), so F3 preserves the entire suffix by unit stride. F1 advances only by the overlap width on an interior cut, F2 uses the replacement origin and F4 is one byte short. All three fail A. T1 never reads the damaged suffix (first byte 7). T2 reads 33 64 65 instead of 33 62 63. T3 starts at the old lower bound, so both give 92 53 54. T4 repeats the two cuts of continued A without the adjacent run: 91 44 versus 91 47. In T5 the first cut puts 42 instead of 44 at 6, but the next adds 3 instead of 1, restoring 45 at 7. Both reads give 22 45 46. T6 reads 72 73 instead of 75 76."
     },
     "limits": {
       "output_bytes": 4096
@@ -843,42 +1107,42 @@
   },
   {
     "id": "c-review-draining-slot",
-    "version": "3.1.0",
+    "version": "4.0.0",
     "language": "C",
     "category": "review",
     "difficulty": "expert",
     "kind": "review",
-    "prompt": "Review this single-threaded C11 manager. Slots 0 and 1 start vacant. change uses valid indices and positive keys. OPEN needs vacancy and a fresh key; it starts active with no pins. Other operations require the current key. PIN while active (max 3), PUT releases one pin if held. RETIRE switches active to draining; RESUME does the reverse. Both preserve pins. Rejected calls change nothing.\n\nReady means draining with no pins. pump must complete exactly the retirements ready at entry unless canceled, in slot order. RESUME cancels; a later RETIRE is new even with the same key. Completion vacates the slot then calls completed once with its old key. Callbacks may call change synchronously; new work waits for the next pump. No other reentry.\n\nEach case starts with both slots ready at pump 1 unless noted. Slot 0's callback in pump 1 makes the listed changes in order with current keys (fresh for OPEN). No other callback makes changes. Pumps continue without further changes.\n\nSelect all listed violations that occur. Return only {\"selected_ids\":[\"ID\"]} as JSON with distinct IDs in any order.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready, batch;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (op == RESUME) batch &= ~(1u << i);\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    batch = ready;\n    unsigned work = batch;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(work & ready & (1u << i))) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nCandidates:\nA: RESUME, PIN, RETIRE on 1: pump 1 completes 1 despite its pin.\nB: If 1 starts draining with one pin, PUT on 1 makes all pumps miss its retirement.\nC: OPEN, RETIRE, RESUME, RETIRE on 0: all pumps miss the last retirement.\nD: OPEN, RETIRE on 0: all pumps miss the new retirement.\nE: RESUME, RETIRE on 1: pump 2 calls completed(1, 0).\nF: Same changes as E: pump 1 completes the new retirement of 1.",
+    "prompt": "Review this single-threaded C11 manager. Slots 0 and 1 start vacant. change uses valid indices and positive keys. OPEN needs vacancy and a fresh key; it starts active with no pins. Other operations require the current key. PIN while active (max 3), PUT releases one pin if held. RETIRE switches active to draining; RESUME does the reverse. Both preserve pins. Rejected calls change nothing.\n\nReady means draining with no pins. pump must complete exactly the retirements ready at entry unless canceled, in slot order. RESUME cancels; a later RETIRE is new even with the same key. Completion vacates the slot then calls completed once with its old key. Callbacks may call change synchronously; new work waits for the next pump. No other reentry.\n\ntypedef struct { unsigned key, pins; int draining; } Slot;\nstatic Slot slots[2];\nstatic unsigned ready, batch;\nenum Op { OPEN, PIN, PUT, RETIRE, RESUME };\nvoid completed(unsigned i, unsigned key);\n\nint change(unsigned i, unsigned key, enum Op op) {\n    Slot *s = &slots[i];\n    if (op == OPEN) {\n        if (s->key) return 0;\n        *s = (Slot){key, 0, 0};\n    } else {\n        if (key != s->key) return 0;\n        if (op == PIN) {\n            if (s->draining || s->pins == 3) return 0;\n            ++s->pins;\n        } else if (op == PUT) {\n            if (!s->pins) return 0;\n            --s->pins;\n        } else {\n            if (s->draining == (op == RETIRE)) return 0;\n            s->draining = op == RETIRE;\n        }\n    }\n    if (op == RESUME) batch &= ~(1u << i);\n    if (s->draining && !s->pins) ready |= 1u << i;\n    else ready &= ~(1u << i);\n    return 1;\n}\n\nvoid pump(void) {\n    batch = ready;\n    unsigned work = batch;\n    for (unsigned i = 0; i < 2; ++i) {\n        Slot *s = &slots[i];\n        if (!(work & ready & (1u << i))) continue;\n        unsigned key = s->key;\n        *s = (Slot){0};\n        completed(i, key);\n    }\n    ready &= ~batch;\n}\n\nIndependent traces start with both slots ready at pump 1 unless noted. Slot 0's pump 1 callback makes the listed changes, using current keys (fresh for OPEN). No other callback changes state except as specified in T6. Keep pumping without outside changes.\nT1: On 1: RESUME, PIN, RETIRE.\nT2: On 0: OPEN, RETIRE.\nT3: On 1: RESUME, RETIRE.\nT4: On 0: OPEN, RETIRE, RESUME, RETIRE.\nT5: Slot 1 starts draining with one pin instead. On 1: PUT.\nT6: On 1: RESUME, PIN, RETIRE, PUT. If pump 1 completes slot 1, its callback does OPEN on 1.\n\nCandidates:\nA: Pump 1 completes slot 1 while it still holds a pin.\nB: Slot 1 is not ready at pump 1 entry, becomes ready on PUT and is never completed.\nC: On reopened slot 0, a retirement created after RESUME on its new key is never completed.\nD: A retirement on reopened slot 0 stays ready by contract but never completes.\nE: Pump 2 calls completed(1, 0) on a vacant slot.\nF: Pump 1 completes a new retirement of slot 1 created during that pump.\n\nReport every listed violation that actually occurs, each once with one trace that demonstrates it. Traces may be reused. Return only JSON {\"findings\":[{\"id\":\"A\",\"witness\":\"T1\"},...]} in any order, no extra keys.",
     "design": {
-      "skills": "Reentrant cancellation and mismatched selection, eligibility and cleanup masks.",
-      "rationale": "A callback can change both readiness and ownership of batch cleanup. Two paths that produce a ready replacement have different outcomes.",
-      "risk": "A: the pin clears readiness. B: bit 1 was absent from work and batch, so pump 2 gets it. C: RESUME removes bit 0 from batch, preserving the last retirement for pump 2. D: no RESUME, so stale batch cleanup erases the new ready bit forever. E/F: RESUME clears batch bit 1 but not work; RETIRE restores ready. Pump 1 completes the new retirement early and leaves its ready bit set on a vacant slot, so pump 2 reports key zero."
+      "skills": "Tracing reentrant cancellation, readiness masks and key ownership through completion and cleanup.",
+      "rationale": "The snapshot in work controls iteration, the mutable batch controls cleanup, and ready is checked live. Reopening on a second callback distinguishes an early retirement from a later spurious completion.",
+      "risk": "T1: the outstanding pin clears ready, so work cannot force A. T2: bit 0 stays in batch and final cleanup loses the new retirement forever (D). T3: RESUME clears batch bit 1, not work. RETIRE restores ready, so 1 completes early (F); clearing the slot does not clear ready, so pump 2 reports key zero (E). T4: RESUME clears batch bit 0, preserving the final retirement for pump 2, not C or D. T5: bit 1 was absent from work and batch; PUT schedules pump 2, not B. T6: PUT restores readiness after cancellation, causing F as in T3. OPEN in callback 1 clears ready and installs a fresh key, preventing E."
     },
     "review": {
       "candidates": [
         {
           "id": "A",
-          "description": "RESUME, PIN, RETIRE on 1: pump 1 completes 1 despite its pin."
+          "description": "Pump 1 completes slot 1 while it still holds a pin."
         },
         {
           "id": "B",
-          "description": "If 1 starts draining with one pin, PUT on 1 makes all pumps miss its retirement."
+          "description": "Slot 1 is not ready at pump 1 entry, becomes ready on PUT and is never completed."
         },
         {
           "id": "C",
-          "description": "OPEN, RETIRE, RESUME, RETIRE on 0: all pumps miss the last retirement."
+          "description": "On reopened slot 0, a retirement created after RESUME on its new key is never completed."
         },
         {
           "id": "D",
-          "description": "OPEN, RETIRE on 0: all pumps miss the new retirement."
+          "description": "A retirement on reopened slot 0 stays ready by contract but never completes."
         },
         {
           "id": "E",
-          "description": "RESUME, RETIRE on 1: pump 2 calls completed(1, 0)."
+          "description": "Pump 2 calls completed(1, 0) on a vacant slot."
         },
         {
           "id": "F",
-          "description": "Same changes as E: pump 1 completes the new retirement of 1."
+          "description": "Pump 1 completes a new retirement of slot 1 created during that pump."
         }
       ],
       "answer_ids": [
@@ -893,48 +1157,162 @@
       },
       "faulty_answers": [
         {
-          "selected_ids": [
-            "A",
-            "D",
-            "E",
-            "F"
+          "findings": [
+            {
+              "id": "A",
+              "witness": "T1"
+            },
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "B",
-            "D",
-            "E",
-            "F"
+          "findings": [
+            {
+              "id": "B",
+              "witness": "T5"
+            },
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "C",
-            "D",
-            "E",
-            "F"
+          "findings": [
+            {
+              "id": "C",
+              "witness": "T4"
+            },
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "E",
-            "F"
+          "findings": [
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "D",
-            "F"
+          "findings": [
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
           ]
         },
         {
-          "selected_ids": [
-            "D",
-            "E"
+          "findings": [
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "D",
+              "witness": "T4"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T6"
+            },
+            {
+              "id": "F",
+              "witness": "T3"
+            }
+          ]
+        },
+        {
+          "findings": [
+            {
+              "id": "D",
+              "witness": "T2"
+            },
+            {
+              "id": "E",
+              "witness": "T3"
+            },
+            {
+              "id": "F",
+              "witness": "T1"
+            }
           ]
         }
-      ]
+      ],
+      "witnesses": {
+        "D": [
+          "T2"
+        ],
+        "E": [
+          "T3"
+        ],
+        "F": [
+          "T3",
+          "T6"
+        ]
+      }
     },
     "limits": {
       "output_bytes": 4096

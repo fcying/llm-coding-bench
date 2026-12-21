@@ -45,8 +45,12 @@ class AgentSkillTests(unittest.TestCase):
         for task in tasks:
             if task["kind"] == "coding":
                 path = Path(task["vectors"])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((ROOT / path).read_bytes())
+            elif task["kind"] == "test_generation":
+                path = Path(task["test_generation"]["harness"])
+            else:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / path).read_bytes())
         (self.dataset / "manifest.json").write_text(json.dumps({"version": "sample", "tasks": tasks}), encoding="utf-8")
         return self.step(dataset=self.dataset, native=native)
 
@@ -188,6 +192,20 @@ class AgentSkillTests(unittest.TestCase):
         self.assertEqual(result["tasks"][0]["status"], "Passed")
         self.assertIn("python", result["environment"]["native"]["toolchains"])
         self.assertIsNone(result["environment"]["docker"])
+
+    def test_native_project_and_generated_regressions(self):
+        python = [task for task in self.tasks.values() if task["language"] == "Python"]
+        project = next(task for task in python if "project" in task)
+        design = next(task for task in python if task["kind"] == "test_generation")
+        turn = self.start_sample(project["id"], design["id"], native=True)
+        fixed = json.loads((ROOT / project["reference"]).read_text(encoding="utf-8"))
+        turn = self.submit(turn, json.dumps(dict(reversed(fixed.items()))))
+        self.assertNotIn("\"mutants\":", turn["prompt"])
+        answer = design["test_generation"]["answer"]
+        summary = self.submit(turn, json.dumps(answer))
+        self.assertEqual(summary["scores"]["overall"]["passed"], 2)
+        report = Path(summary["markdown"]).read_text(encoding="utf-8")
+        self.assertIn("Test mutants detected | 100.00% (6/6)", report)
 
     def test_unavailable_tools_stop_before_session(self):
         # Windows can find docker.exe in system directories even with an empty PATH.

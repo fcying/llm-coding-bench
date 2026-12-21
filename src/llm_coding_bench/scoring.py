@@ -71,20 +71,31 @@ def output_matches(actual, expected, comparison="exact"):
         return False
 
 
-def score_review(text, expected_ids, candidate_ids):
+def score_review(text, expected_ids, candidate_ids, witnesses=None):
     """Score a closed-set review response without rewarding duplicates."""
     try:
         data = json.loads(text, object_pairs_hook=unique_object)
     except (ValueError, TypeError, RecursionError):
         return {"status": "Failed", "reason": "invalid_json", "tp": 0,
                 "fp": 0, "fn": len(expected_ids)}
-    if not isinstance(data, dict) or set(data) != {"selected_ids"}:
-        return {"status": "Failed", "reason": "invalid_schema", "tp": 0,
-                "fp": 0, "fn": len(expected_ids)}
-    selected = data["selected_ids"]
-    if not isinstance(selected, list) or any(not isinstance(x, str) for x in selected):
-        return {"status": "Failed", "reason": "invalid_schema", "tp": 0,
-                "fp": 0, "fn": len(expected_ids)}
+    invalid = {"status": "Failed", "reason": "invalid_schema", "tp": 0, "fp": 0, "fn": len(expected_ids)}
+    if not isinstance(data, dict):
+        return invalid
+    if witnesses is None:
+        if data.keys() != {"selected_ids"}:
+            return invalid
+        selected = data["selected_ids"]
+        if not isinstance(selected, list) or not all(isinstance(x, str) for x in selected):
+            return invalid
+    else:
+        if data.keys() != {"findings"} or not isinstance(data["findings"], list):
+            return invalid
+        selected = []
+        for item in data["findings"]:
+            if (not isinstance(item, dict) or item.keys() != {"id", "witness"}
+                    or not isinstance(item["id"], str) or not isinstance(item["witness"], str)):
+                return invalid
+            selected.append(item["id"])
     expected = set(expected_ids)
     available = set(candidate_ids)
     chosen = set(selected)
@@ -93,9 +104,14 @@ def score_review(text, expected_ids, candidate_ids):
     fn = len(expected - chosen)
     # Unknown identifiers count as false positives, not as correct selections.
     valid = chosen <= available
-    return {"status": "Passed" if not fp and not fn and valid else "Failed",
-            "reason": None if valid else "unknown_candidate", "tp": tp,
-            "fp": fp, "fn": fn}
+    result = {"status": "Passed" if not fp and not fn and valid else "Failed",
+              "reason": None if valid else "unknown_candidate", "tp": tp, "fp": fp, "fn": fn}
+    if witnesses is not None:
+        proved = {item["id"] for item in data["findings"] if item["witness"] in witnesses.get(item["id"], ())}
+        result["witnesses_correct"] = len(proved)
+        if result["status"] == "Passed" and proved != expected:
+            result.update(status="Failed", reason="incorrect_witness")
+    return result
 
 
 def score_diagnosis(text, expected):
@@ -116,6 +132,15 @@ def score_diagnosis(text, expected):
         return {"status": "Failed", "reason": "incorrect_evidence"}
     if data["impact"] != expected["impact"]:
         return {"status": "Failed", "reason": "incorrect_impact"}
+    if "fix" in expected:
+        regression = data["regression"]
+        if (not isinstance(data["fix"], str) or not isinstance(regression, list)
+                or not all(isinstance(item, str) for item in regression)):
+            return {"status": "Failed", "reason": "invalid_schema"}
+        if data["fix"] != expected["fix"]:
+            return {"status": "Failed", "reason": "incorrect_fix"}
+        if len(regression) != len(expected["regression"]) or set(regression) != set(expected["regression"]):
+            return {"status": "Failed", "reason": "incorrect_regression"}
     return {"status": "Passed", "reason": None}
 
 

@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "GET a\nPATCH * {\"timeout_ms\":700,\"retries\":4}\nGET a\nPATCH a {\"retries\":1}\nGET a\nPATCH b {\"timeout_ms\":900}\nGET b\nGET c\n",
+      "expected": "1500 2\n700 4\n700 1\n900 4\n700 4\n"
+    },
+    {
+      "input": "PATCH * {\"timeout_ms\":0,\"retries\":0}\nGET x\nPATCH x {\"timeout_ms\":60000}\nGET x\nPATCH * {\"retries\":6}\nGET x\nGET y\n",
+      "expected": "0 0\n60000 0\n60000 6\n0 6\n"
+    },
+    {
+      "input": "PATCH * {\"timeout_ms\":300,\"retries\":5}\nPATCH a {\"retries\":0}\nPATCH b {\"timeout_ms\":0}\nPATCH * {\"retries\":3,\"timeout_ms\":20}\nGET a\nGET b\nGET c\nPATCH a {\"timeout_ms\":0}\nGET a\n",
+      "expected": "20 0\n0 3\n20 3\n0 0\n"
+    },
+    {
+      "input": "PATCH a {\"retries\":7, \"timeout_ms\":502}\nPATCH a {}\nGET a\nPATCH a {\"timeout_ms\":300}\nGET a\nPATCH a {\"retries\":0}\nGET a\nPATCH b {}\nGET b\n",
+      "expected": "502 7\n300 7\n300 0\n1500 2\n"
+    },
+    {
+      "input": "PATCH * {\"timeout_ms\":50,\"retries\":4}\nPATCH a {\"timeout_ms\":0,\"retries\":3}\nPATCH a {\"timeout_ms\":null}\nGET a\nPATCH * {\"timeout_ms\":250}\nGET a\nPATCH a {\"retries\":null}\nGET a\nPATCH * {\"timeout_ms\":0,\"retries\":6}\nGET a\n",
+      "expected": "50 3\n250 3\n250 4\n0 6\n"
+    },
+    {
+      "input": "PATCH * {\"timeout_ms\":400,\"retries\":0}\nPATCH r {\"timeout_ms\":400}\nPATCH s {\"retries\":0}\nPATCH * {\"retries\":null, \"timeout_ms\":null}\nGET r\nGET s\nGET t\nPATCH * {\"timeout_ms\":22,\"retries\":9}\nGET r\nGET s\n",
+      "expected": "400 2\n1500 0\n1500 2\n400 9\n22 0\n"
+    },
+    {
+      "input": "PATCH z {\"timeout_ms\":1500,\"retries\":2}\nPATCH * {\"retries\":60000,\"timeout_ms\":0}\nGET z\nPATCH z {\"timeout_ms\":null,\"retries\":null}\nPATCH z {\"timeout_ms\":null}\nGET z\nPATCH * {\"timeout_ms\":null}\nGET z\nPATCH z {\"retries\":0,\"timeout_ms\":0}\nPATCH * {\"retries\":null}\nGET z\nGET y\n",
+      "expected": "1500 2\n0 60000\n1500 60000\n0 0\n1500 2\n"
+    }
+  ]
+}

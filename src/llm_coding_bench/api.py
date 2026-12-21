@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import socket
 import sys
 import threading
@@ -19,6 +20,9 @@ STREAM_IDLE_TIMEOUT = 120
 MAX_RETRIES = 2
 
 _RETRYABLE_HTTP = {408, 429, 500, 502, 503, 504}
+_TRANSIENT_ERRORS = {"server_error", "internal_server_error", "overloaded_error", "server_overloaded",
+                     "temporarily_unavailable", "service_unavailable", "rate_limit_exceeded",
+                     "rate_limit_error", "request_timeout", "upstream_timeout", "gateway_timeout"}
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _MAX_LINE_BYTES = 1024 * 1024
 _DNS_LOCK = threading.Lock()
@@ -123,9 +127,48 @@ def _retry_delay(retry_after: str | None, attempt: int) -> float:
     return 2 ** (attempt - 1)
 
 
+def _record_error(progress, data, error):
+    # Copy only diagnostic fields, never the failed response, input or reasoning.
+    if isinstance(error, str):
+        error = {"message": error}
+    if not isinstance(error, dict):
+        return
+    details = {}
+    for key in ("type", "code", "param", "message"):
+        value = error.get(key)
+        if isinstance(value, str) and value:
+            details[key] = value
+        elif key == "code" and type(value) is int:
+            details[key] = str(value)
+    if details:
+        progress["upstream_error"] = details
+    request_id = error.get("request_id") or data.get("request_id")
+    if isinstance(request_id, str) and request_id:
+        progress.setdefault("request_id", request_id)
+
+
+def _sanitize_diagnostics(progress, secret):
+    def clean(value, limit):
+        value = _redact(value, secret)
+        value = re.sub(r"(?i)\b(?:bearer|basic)\s+[^\s,;]+|\bsk-[\w-]+", "[redacted]", value)
+        value = re.sub(r'''(?i)\b(?:api[_-]?key|access_token|token|password)\b["']?\s*[:=]\s*["']?[^\s,;"']+''',
+                       "[redacted]", value)
+        value = " ".join(value.split())
+        value = "".join(char for char in value if char.isprintable())
+        return _redact(value[:limit], secret)
+
+    for field in ("request_id", "last_event_type"):
+        if field in progress:
+            progress[field] = clean(progress[field], 128)
+    details = progress.get("upstream_error", {})
+    for key, value in details.items():
+        limit = 96
+        if key == "message":
+            limit = 320
+        details[key] = clean(value, limit)
+
+
 def _http_error_reason(response, progress, started) -> str:
-    if not 400 <= response.status < 500:
-        return "http_error"
     body = bytearray()
     try:
         while len(body) <= 65536:
@@ -148,7 +191,8 @@ def _http_error_reason(response, progress, started) -> str:
     if not isinstance(data, dict):
         return "http_error"
     error = data.get("error")
-    if not isinstance(error, dict):
+    _record_error(progress, data, error)
+    if response.status in _RETRYABLE_HTTP or not isinstance(error, dict):
         return "http_error"
     if error.get("param") == "reasoning_effort":
         return "reasoning_effort_rejected"
@@ -163,19 +207,47 @@ def _http_error_reason(response, progress, started) -> str:
     return "http_error"
 
 
-def _decode_json(data: str, attempts: int) -> dict[str, Any]:
+def _decode_json(data, attempts, progress, *, event=None, pre_answer=True):
     try:
         result = json.loads(data)
     except (ValueError, UnicodeError):
         raise APIError("Invalid JSON in API response", attempts) from None
     if not isinstance(result, dict):
         raise APIError("API response must be a JSON object", attempts)
-    if "error" in result:
+    kind = event
+    if not kind or kind == "message":
+        kind = result.get("type")
+    if event is not None:
+        name = kind or result.get("object")
+        if not name and "error" in result:
+            name = "error"
+        if isinstance(name, str) and name:
+            progress["last_event_type"] = name
+    nested = result.get("response")
+    if kind == "response.incomplete" and isinstance(nested, dict):
+        incomplete = nested.get("incomplete_details")
+        error = {"type": "response.incomplete"}
+        if isinstance(incomplete, dict):
+            error["code"] = incomplete.get("reason")
+        pre_answer = False
+    elif kind == "response.failed" and isinstance(nested, dict):
+        error = nested.get("error")
+        if nested.get("output"):
+            pre_answer = False
+    elif "error" in result:
         error = result["error"]
-        if isinstance(error, dict) and error.get("param") == "reasoning_effort":
-            raise APIError("API rejected reasoning_effort", attempts, "reasoning_effort_rejected")
-        raise APIError("API returned an error object", attempts, "model_error")
-    return result
+    elif kind == "error":
+        error = result
+    else:
+        return result
+    _record_error(progress, result, error)
+    details = progress.get("upstream_error", {})
+    if details.get("param") == "reasoning_effort":
+        raise APIError("API rejected reasoning_effort", attempts, "reasoning_effort_rejected")
+    # Even an error event can carry output. Do not replay an ambiguous turn.
+    output_fields = ("choices", "output", "delta", "content", "refusal", "tool_calls", "function_call", "finish_reason")
+    progress["pre_answer"] = pre_answer and not any(result.get(key) for key in output_fields)
+    raise APIError("API returned an error object", attempts, "model_error")
 
 
 def _merge_chunk(result: dict[str, Any], chunk: dict[str, Any], attempts: int) -> tuple[bool, bool, bool, bool]:
@@ -271,21 +343,35 @@ def _read_response(response, started: float, attempts: int, stream: bool, progre
     reasoning_seconds = None
     done = False
     pre_answer = True
+    measure_reads = progress is not None
+    if progress is None:
+        progress = {}
+    if stream:
+        progress["stream_events_received"] = 0
+    event_name = ""
 
-    def process_line(line: bytes) -> bool:
-        nonlocal first_token, first_content, reasoning_start, reasoning_seconds, pre_answer
+    def process_line(line: bytes, *, complete=True) -> bool:
+        nonlocal first_token, first_content, reasoning_start, reasoning_seconds, pre_answer, event_name
         try:
             text = line.decode("utf-8").rstrip("\r\n")
         except UnicodeDecodeError:
             raise APIError("API response is not UTF-8", attempts) from None
         if not text:
+            name = event_name
+            event_name = ""
             if not event:
                 return False
             data = "\n".join(event)
             event.clear()
             if data == "[DONE]":
                 return True
-            chunk = _decode_json(data, attempts)
+            progress["stream_events_received"] += 1
+            progress["last_event_type"] = name or "message"
+            chunk = _decode_json(data, attempts, progress, event=name, pre_answer=pre_answer and complete)
+            kind = chunk.get("type") or name
+            if isinstance(kind, str) and kind.startswith(("response.output_", "response.refusal.",
+                                                          "response.function_call_", "response.completed")):
+                pre_answer = False
             generated, visible, reasoning, end_reasoning = _merge_chunk(result, chunk, attempts)
             # End markers include refusals and even ID-only tool call fragments.
             if end_reasoning:
@@ -300,12 +386,12 @@ def _read_response(response, started: float, attempts: int, stream: bool, progre
                 reasoning_start = None
             if generated and first_token is None:
                 first_token = now
-                if progress is not None:
-                    progress["first_token_seconds"] = now
+                progress["first_token_seconds"] = now
             if visible and first_content is None:
                 first_content = now
-                if progress is not None:
-                    progress["first_content_seconds"] = now
+                progress["first_content_seconds"] = now
+        elif text.startswith("event:"):
+            event_name = text[6:].strip()
         elif text.startswith("data:"):
             value = text[5:]
             if value.startswith(" "):
@@ -320,13 +406,13 @@ def _read_response(response, started: float, attempts: int, stream: bool, progre
             data = response.read1(8192)
         except TimeoutError:
             # An unfinished SSE event could already contain answer or tool data.
-            if stream and raw and progress is not None:
-                progress["pre_answer_idle"] = pre_answer and not pending and not event
+            if stream and raw:
+                progress["pre_answer_idle"] = pre_answer and not pending and not event and not event_name
             raise
         if not data:
             break
         raw.extend(data)
-        if progress is not None:
+        if measure_reads:
             progress["bytes_received"] = len(raw)
             received = time.monotonic() - started
             previous = progress["last_data_seconds"]
@@ -356,8 +442,11 @@ def _read_response(response, started: float, attempts: int, stream: bool, progre
         if not done and pending:
             done = process_line(bytes(pending))
         if not done:
-            done = process_line(b"")
+            done = process_line(b"", complete=False)
         if not done:
+            # Some gateways return a single JSON error instead of starting SSE.
+            if not progress["stream_events_received"] and raw.lstrip().startswith(b"{"):
+                _decode_json(raw, attempts, progress)
             raise APIError("Streaming response ended before [DONE]", attempts)
         result["choices"].sort(key=lambda item: item["index"])
         for choice in result["choices"]:
@@ -370,7 +459,7 @@ def _read_response(response, started: float, attempts: int, stream: bool, progre
     except UnicodeDecodeError:
         raise APIError("API response is not UTF-8", attempts) from None
     if not stream:
-        result = _decode_json(raw_text, attempts)
+        result = _decode_json(raw_text, attempts, progress)
     if reasoning_start is not None:
         reasoning_seconds = None
     return result, raw_text, first_token, first_content, reasoning_seconds
@@ -485,7 +574,7 @@ def _safe_raw_response(raw: str, result: dict[str, Any], secret: str, stream: bo
 
 
 def request_chat(base_url: str, api_key: str, payload: dict[str, Any], timeout: float = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> dict[str, Any]:
-    """Retry transient failures before streaming data within one total budget."""
+    """Retry transient failures before answer output within one total budget."""
     if not isinstance(payload, dict):
         raise APIError("payload must be a dictionary", reason="validation")
     return _request(base_url, api_key, payload, timeout, retries)
@@ -601,14 +690,24 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
                 idle_limit = True
             with conn.getresponse() as response:
                 progress["http_status"] = response.status
+                request_id = response.getheader("X-Request-ID") or response.getheader("Request-ID")
+                if request_id:
+                    progress["request_id"] = request_id
+                retry_after = response.getheader("Retry-After")
                 if not 200 <= response.status < 300:
                     phase = "http_error"
-                    if response.status in _RETRYABLE_HTTP:
-                        retry_after = response.getheader("Retry-After")
-                        reason = "http_error"
-                    elif payload is None and response.status in (404, 405, 501):
+                    reason = "http_error"
+                    if payload is None and response.status in (404, 405, 501):
                         reason = "unsupported_model_listing"
-                    else:
+                    elif response.status in _RETRYABLE_HTTP:
+                        # Don't block retries waiting for an unbounded error body.
+                        if response.length and response.length <= 65536:
+                            sock.settimeout(min(1, remaining))
+                            try:
+                                _http_error_reason(response, progress, started)
+                            except TimeoutError:
+                                pass
+                    elif 400 <= response.status < 500:
                         reason = _http_error_reason(response, progress, started)
                     raise APIError(f"HTTP error {response.status}", attempt, reason)
                 phase = "response"
@@ -648,8 +747,6 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
         if now >= deadline or (timer is not None and expired.is_set()):
             error = APIError("Total request timeout", attempt, "total_timeout")
         progress.update(reason=error.reason, elapsed_seconds=now - started)
-        failures.append(progress)
-        error.failed_attempts = failures
         delay = 0.0
         cause = error.reason
         retry = phase == "connect" and error.reason in ("connect_timeout", "transport_error")
@@ -657,10 +754,21 @@ def _request(base_url: str, api_key: str, payload: dict[str, Any] | None, timeou
             retry = True
         elif error.reason == "stream_idle_timeout":
             retry = progress.get("pre_answer_idle", False)
+        elif error.reason == "model_error" and progress.get("pre_answer"):
+            details = progress.get("upstream_error", {})
+            # A specific code such as insufficient_quota overrides a generic error type.
+            code = details.get("code") or details.get("type", "")
+            retry = not details.get("param") and code.lower() in _TRANSIENT_ERRORS
+            if retry:
+                delay = _retry_delay(retry_after, attempt)
+                cause = f"model_error ({code})"
         elif error.reason == "http_error" and progress["http_status"] in _RETRYABLE_HTTP:
             retry = True
             delay = _retry_delay(retry_after, attempt)
             cause = f"HTTP {progress['http_status']}"
+        _sanitize_diagnostics(progress, api_key)
+        failures.append(progress)
+        error.failed_attempts = failures
         if not retry or attempt > retries or delay >= deadline - now:
             raise error from None
         message = f"API retry {attempt}/{retries}: {cause}, waiting {delay:g}s"

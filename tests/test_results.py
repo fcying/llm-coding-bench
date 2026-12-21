@@ -104,6 +104,26 @@ class ResultsTests(unittest.TestCase):
         self.assertIn("1.25 s (requests: 1/2)", text)
         self.assertIn("| API attempts including retries | 3 |", text)
 
+    def test_engineering_diagnostics_preserve_all_or_nothing_score(self):
+        tasks = [{"kind": "test_generation", "status": "Failed", "mutation_metrics": {"total": 6, "killed": 5}},
+                 {"kind": "coding", "language": "C", "status": "Compile Error",
+                  "execution": {"passed": 0, "total": 4, "cases": []}},
+                 {"kind": "coding", "language": "Go", "status": "Passed",
+                  "execution": {"passed": 1, "total": 1, "cases": [{"status": "ok"}]}},
+                 {"kind": "review", "status": "Failed", "tp": 2, "fp": 0, "fn": 0, "witnesses_correct": 1}]
+        for task in tasks:
+            task["metrics"] = {"request_attempts": 1, "completion_tokens": 100}
+        self.assertEqual(score_groups(tasks)["overall"]["passed"], 1)
+        rates = score_details(tasks)["engineering"]
+        self.assertEqual(rates["compilation"], {"passed": 1, "total": 2})
+        self.assertEqual(rates["runtime"], {"passed": 1, "total": 1})
+        self.assertEqual(rates["cases"], {"passed": 1, "total": 5})
+        self.assertEqual(rates["witnesses"], {"passed": 1, "total": 2})
+        self.assertEqual(rates["mutants"], {"passed": 5, "total": 6})
+        self.assertEqual(performance_totals(tasks)["completion_tokens_per_pass"], 400)
+        tasks[0]["metrics"]["completion_tokens"] = None
+        self.assertNotIn("completion_tokens_per_pass", performance_totals(tasks))
+
     def test_partial_reasoning_aggregation_counts_requests_not_tasks(self):
         partial = {"metrics": {"request_attempts": 3, "request_count": 3, "reasoning_seconds": None,
                                "reasoning_seconds_observed": 30, "reasoning_requests_observed": 2}}
@@ -175,6 +195,18 @@ class ResultsTests(unittest.TestCase):
         text = report({"model": {"id": "test"}, "dataset": {"sha256": "hash"}, "scores": {}, "tasks": [task]})
         self.assertIn("Stream idle timeout (HTTP 200); 1,500 bytes received", text)
         self.assertIn("first token at 4.20s; last data at 6.10s", text)
+
+    def test_report_includes_safe_upstream_error_and_stream_context(self):
+        failure = {"http_status": 200, "bytes_received": 500, "first_token_seconds": 0.5, "last_data_seconds": 3,
+                   "request_id": "req-abc", "stream_events_received": 4, "last_event_type": "error",
+                   "upstream_error": {"type": "server_error", "code": "upstream_timeout",
+                                      "message": "busy | <tag> ![test](https://example.org)"}}
+        task = {"id": "test", "kind": "coding", "status": "API Error", "reason": "model_error",
+                "requests": [{"failed_attempts": [failure]}]}
+        text = report({"model": {"id": "test"}, "dataset": {"sha256": "hash"}, "scores": {}, "tasks": [task]})
+        self.assertIn("SSE events: 4; last event: error; request ID: req-abc", text)
+        self.assertIn(r"type: server_error; code: upstream_timeout; message: busy \| &lt;tag&gt;", text)
+        self.assertNotIn("![test]", text)
 
     def test_results_are_atomic_and_incomplete(self):
         tasks = [{"kind": "coding", "status": "Passed"}, {"kind": "tool", "status": "Unsupported"}]
