@@ -14,6 +14,7 @@ from pathlib import Path
 from . import __version__
 from .api import APIError, CONNECT_TIMEOUT, list_models
 from .native import check_native, run_native
+from .reporting import render_reports
 from .results import dataset_hash, performance_totals, report, score_details, score_groups, write_json, write_text
 from .runner import SYSTEM_PROMPT, execute_task
 from .sandbox import SandboxError, check_docker, ensure_image, run_candidate
@@ -290,6 +291,8 @@ def main(argv=None):
     modes.add_argument("--language")
     modes.add_argument("--task")
     modes.add_argument("--list-models", action="store_true", help="List available model IDs and exit")
+    modes.add_argument("--report", nargs="*", metavar="JSON",
+                       help="Render Markdown from saved JSON files or globs; omit paths for a synthetic preview")
     parser.add_argument("--model", metavar="ID", help="Override BENCH_MODEL; optional for a single listed model")
     parser.add_argument("--reasoning", choices=_REASONING_EFFORTS,
                         help="Override BENCH_REASONING (omit both to use the server default)")
@@ -304,8 +307,12 @@ def main(argv=None):
                    or args.reasoning is not None or args.label is not None)
     if args.list_models and (run_options or args.rebuild or args.native):
         parser.error("--list-models cannot be combined with run options")
+    if args.report is not None and (run_options or args.rebuild or args.native):
+        parser.error("--report cannot be combined with run options")
     key = os.environ.get("BENCH_API_KEY", "")
     try:
+        if args.report is not None:
+            return render_reports(args.report)
         if args.rebuild and not run_options:
             print("Checking Docker...", file=sys.stderr, flush=True)
             check_docker()

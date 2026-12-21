@@ -56,8 +56,20 @@ Each Docker build uses a temporary Buildx configuration under `tmp/` instead of 
 
 Set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
 
-Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format. See the Markdown report's **Environment** section for the execution environment and available toolchain versions.
+Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
 
 The first `API Error` stops the run and marks all remaining tasks as skipped. Connection retries within a request still apply.
 
-Reasoning time is `N/A` unless every request has a measurable reasoning span. `reasoning_seconds_observed` sums the available spans and `reasoning_requests_observed` counts the requests they came from. Reasoning share is the server-reported reasoning token count divided by completion tokens.
+**Performance** shows how many requests contributed to timing measurements and how many tasks contributed to throughput averages. Observed reasoning time sums only measurable spans. JSON records a value for `reasoning_seconds` only when timing covers every request. In **Tasks**, tokens are completion tokens and reasoning share is the fraction reported as reasoning by the server.
+
+## Preview or regenerate Markdown
+
+```sh
+python run.py --report                         # Synthetic preview in results/preview.md
+python run.py --report results/run.json        # Replace results/run.md
+python run.py --report "results/*.json"        # All matching API results
+python run.py --report results/a.json results/b.json
+python run.py --report "results/agent/*/report.json"
+```
+
+`--report` works offline without reading API configuration, starting Docker or clearing `tmp/`. With no paths it writes only a clearly marked preview, not a JSON result. With paths it uses the saved scores and writes Markdown next to each JSON without changing the source. Globs are relative to the current directory; quote them to let the program expand them. Invalid files and unmatched patterns are reported without stopping the batch and cause a nonzero exit status.

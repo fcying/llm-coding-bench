@@ -126,7 +126,9 @@ class AgentSkillTests(unittest.TestCase):
         self.assertIn("Agent: `N/A`", text)
         self.assertIn("Model: `N/A`", text)
         self.assertIn("Context mode: `N/A`", text)
-        self.assertNotIn("api_duration_seconds", text)
+        self.assertNotIn("API duration", text)
+        self.assertIn("| Agent turns | 4 |", text)
+        self.assertIn("| tool-build-status | Passed | - | 2 |", text)
         with self.assertRaisesRegex(ValueError, "finished"):
             self.step(turn["session"], dataset=self.dataset)
 
@@ -150,7 +152,7 @@ class AgentSkillTests(unittest.TestCase):
         self.assertTrue(summary["done"])
         self.assertEqual(summary["scores"]["overall"]["percent"], 0)
         self.assertNotIn("00ea19c", json.dumps(summary))
-        self.assertIn("unexpected_tool_call", Path(summary["markdown"]).read_text(encoding="utf-8"))
+        self.assertIn("Unexpected tool call", Path(summary["markdown"]).read_text(encoding="utf-8"))
 
     def test_parallel_and_sequential_tools(self):
         tools = [t for t in self.tasks.values() if t["kind"] == "tool"]

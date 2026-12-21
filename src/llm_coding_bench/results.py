@@ -158,12 +158,10 @@ def _score_text(score):
     return f"{percent:.2f}% ({score['passed']}/{score['total']})"
 
 
-def _number(value):
+def _number(value, spec=","):
     if value is None:
-        return "N/A"
-    if isinstance(value, float):
-        return f"{value:.3f}"
-    return str(value)
+        return "-"
+    return format(value, spec)
 
 
 def _percent(value):
@@ -172,88 +170,203 @@ def _percent(value):
     return f"{value:.2%}"
 
 
+def _duration(seconds):
+    if seconds is None:
+        return "N/A"
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def _summary(result, execution):
+    model = result["model"]
+    fields = [f"Model: `{_cell(model['id'])}`"]
+    if model.get("configured_id") and model["configured_id"] != model["id"]:
+        fields.append(f"Configured model ID: `{_cell(model['configured_id'])}`")
+    if "agent" in result:
+        fields.append(f"Agent: `{_cell(result['agent'])}`")
+        fields.append(f"Context mode: `{_cell(result.get('context_mode'))}`")
+    else:
+        effort = result.get("request_policy", {}).get("reasoning_effort", "server default")
+        fields.append(f"Reasoning: `{_cell(effort)}`")
+    if result.get("label"):
+        fields.append(f"Label: `{_cell(result['label'])}`")
+    fields.extend([f"Dataset version: `{_cell(result['dataset'].get('version'))}`",
+                   f"Run mode: `{_cell(result.get('mode'))}`"])
+    for name, value in result.get("filters", {}).items():
+        if value and value != result.get("mode"):
+            fields.append(f"{name.title()} filter: `{_cell(value)}`")
+    duration = result.get("performance", {}).get("suite_duration_seconds")
+    fields.extend([f"Execution: `{execution}`", f"Started at: `{_cell(result.get('started_at'))}`",
+                   f"Duration: `{_duration(duration)}`", f"Status: **{_cell(result.get('status'))}**"])
+    if result.get("stop_reason"):
+        fields.append(f"Stopped: {_cell(result['stop_reason'])}")
+    return "  \n".join(fields)
+
+
+def _cases(task):
+    execution = task.get("execution", {})
+    if not execution.get("total"):
+        return "-"
+    return f"{execution['passed']}/{execution['total']}"
+
+
+def _failures(lines, tasks):
+    failed = []
+    unresolved = []
+    skipped = 0
+    for task in tasks:
+        status = task["status"]
+        if status == "Passed":
+            continue
+        if status == "Skipped":
+            skipped += 1
+            continue
+        reason = task.get("reason")
+        if reason:
+            reason = reason.replace("_", " ").capitalize()
+        elif status == "Failed" and task.get("kind") == "review":
+            reason = "Review mismatch"
+        else:
+            reason = status
+        name = _cell(task["id"])
+        if status in UNRESOLVED:
+            unresolved.append(f"| {name} | {_cell(status)} | {_cell(reason)} |")
+        else:
+            failed.append(f"| {name} | {_cell(reason)} | {_cases(task)} |")
+    if failed:
+        lines.extend(["", "## Failed Tasks", "", "| Task | Reason | Cases |", "| --- | --- | ---: |", *failed])
+    if unresolved or skipped:
+        lines.extend(["", "## Unresolved Tasks"])
+        if unresolved:
+            lines.extend(["", "| Task | Status | Reason |", "| --- | --- | --- |", *unresolved])
+        if skipped:
+            lines.extend(["", f"Not evaluated: {skipped} skipped or pending."])
+
+
+def _metric_table(lines, title):
+    lines.extend(["", f"## {title}", "", "| Metric | Value |", "| --- | ---: |"])
+
+
+def _specialties(lines, details):
+    review = details.get("review", {})
+    if review.get("evaluated"):
+        _metric_table(lines, "Code Review")
+        lines.append(f"| Tasks evaluated | {review['evaluated']}/{review['total']} |")
+        for label, key in (("Precision", "precision"), ("Recall", "recall"), ("F1", "f1")):
+            lines.append(f"| {label} | {_percent(review[key])} |")
+    tool = details.get("tool_calling", {})
+    if tool.get("evaluated"):
+        _metric_table(lines, "Tool Calling")
+        lines.append(f"| Tasks evaluated | {tool['evaluated']}/{tool['total']} |")
+        lines.append(f"| Calls evaluated | {tool['calls']:,} |")
+        for label, key in (("Tool selection accuracy", "selection_rate"), ("Argument accuracy", "argument_rate"),
+                           ("Call success rate", "call_success_rate")):
+            lines.append(f"| {label} | {_percent(tool[key])} |")
+        lines.append(f"| Invalid calls | {tool['invalid_calls']:,} |")
+        lines.append(f"| Repeated calls | {tool['repeated_calls']:,} |")
+
+
+def _performance(lines, totals, task_count):
+    _metric_table(lines, "Performance")
+    for label, key in (("Total duration", "suite_duration_seconds"), ("API duration", "api_duration_seconds"),
+                       ("Sandbox duration", "sandbox_duration_seconds"), ("Compilation", "compile_duration_seconds"),
+                       ("Program execution", "execution_duration_seconds")):
+        seconds = totals.get(key)
+        if seconds is not None:
+            lines.append(f"| {label} | {seconds:,.3f} s |")
+    for label, key in (("Prompt tokens", "prompt_tokens"), ("Completion tokens", "completion_tokens"),
+                       ("Reasoning tokens", "reasoning_tokens"), ("Total tokens", "total_tokens")):
+        if totals.get(key) is not None:
+            lines.append(f"| {label} | {totals[key]:,} |")
+    if totals.get("reasoning_token_ratio") is not None:
+        lines.append(f"| Reasoning share | {_percent(totals['reasoning_token_ratio'])} |")
+
+    requests = totals.get("request_count", 0)
+    observed = totals.get("reasoning_seconds_observed")
+    if observed is not None:
+        timed = totals["reasoning_requests_observed"]
+        lines.append(f"| Observed reasoning time | {observed:,.3f} s (requests: {timed}/{requests}) |")
+    for label, key, unit, total, sample in (
+        ("Avg. client throughput", "client_tokens_per_second", "tok/s", task_count, "tasks"),
+        ("Avg. server throughput", "server_tokens_per_second", "tok/s", task_count, "tasks"),
+        ("Avg. first token", "first_token_seconds", "s", requests, "requests"),
+        ("Avg. first content", "first_content_seconds", "s", requests, "requests"),
+    ):
+        value = totals.get("mean_" + key)
+        if value is not None:
+            count = totals[key + "_observed"]
+            lines.append(f"| {label} | {value:,.2f} {unit} ({sample}: {count}/{total}) |")
+    if requests:
+        lines.append(f"| API requests | {requests:,} |")
+        if totals["request_attempts"] > requests:
+            lines.append(f"| API attempts including retries | {totals['request_attempts']:,} |")
+    for label, key in (("Agent turns", "agent_turns"), ("Tool calls", "tool_calls")):
+        if key in totals:
+            lines.append(f"| {label} | {totals[key]:,} |")
+
+
+def _tasks(lines, tasks, agent):
+    lines.extend(["", "## Tasks", ""])
+    if agent:
+        lines.extend(["| Task | Status | Cases | Agent turns |", "| --- | --- | ---: | ---: |"])
+    else:
+        lines.extend(["| Task | Status | Cases | Time (s) | Tok/s | Tokens | Reasoning |",
+                      "| --- | --- | ---: | ---: | ---: | ---: | ---: |"])
+    for task in tasks:
+        row = f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cases(task)} |"
+        if agent:
+            lines.append(f"{row} {_number(task.get('agent_turns'))} |")
+            continue
+        metrics = task.get("metrics", {})
+        lines.append(f"{row} {_number(metrics.get('task_completion_seconds'), ',.2f')} | "
+                     f"{_number(metrics.get('client_tokens_per_second'), ',.2f')} | "
+                     f"{_number(metrics.get('completion_tokens'))} | {_percent(metrics.get('reasoning_token_ratio'))} |")
+    if not agent:
+        lines.extend(["", "Tok/s is client throughput including network and protocol overhead. "
+                      "Tokens are completion tokens. Reasoning is their reported reasoning share."])
+
+
 def report(result):
     """Summarize this run without embedding responses or comparing runs."""
-    model = result["model"]
-    dataset = result["dataset"]
-    filters = result.get("filters", {})
-    lines = ["# Benchmark result", "", f"Model: `{_cell(model['id'])}`",
-             f"API: `{_cell(model.get('base_url'))}`",
-             f"Dataset version: `{_cell(dataset.get('version'))}`",
-             f"Dataset hash: `{_cell(dataset['sha256'])}`",
-             f"Run mode: `{_cell(result.get('mode'))}`",
-             f"Started at: `{_cell(result.get('started_at'))}`",
-             f"Status: **{_cell(result.get('status'))}**",
-             f"Language filter: `{_cell(filters.get('language'))}`",
-             f"Task filter: `{_cell(filters.get('task'))}`"]
-    if "agent" in result:
-        lines.append(f"Agent: `{_cell(result['agent'])}`")
-        lines.append(f"Context mode: `{_cell(result.get('context_mode'))}`")
-    effort = result.get("request_policy", {}).get("reasoning_effort")
-    if model.get("configured_id") and model["configured_id"] != model["id"]:
-        lines.append(f"Configured model ID: `{_cell(model['configured_id'])}`")
-    if effort:
-        lines.append(f"Requested reasoning effort: `{_cell(effort)}`")
-    if result.get("stop_reason"):
-        lines.append(f"Stopped: {_cell(result['stop_reason'])}")
-    if result.get("label"):
-        lines.append(f"Label: `{_cell(result['label'])}`")
     environment = result.get("environment", {})
-    lines.extend(["", "## Environment", "", "| Metric | Value |", "| --- | --- |"])
+    execution = "N/A"
+    runtime = {}
     if "native" in environment:
+        execution = "Native (no isolation)"
         runtime = environment["native"]
-        lines.append("| Execution | Native (no isolation) |")
-        lines.append(f"| Platform | {_cell(runtime['platform'])} |")
     elif environment.get("docker") is not None:
+        execution = "Docker"
         runtime = environment["docker"]
-        lines.append("| Execution | Docker |")
-    else:
-        runtime = {}
-        lines.append("| Execution | N/A |")
-    for name, version in sorted(runtime.get("toolchains", {}).items()):
-        lines.append(f"| {_cell(name)} | {_cell(version)} |")
-    lines.extend(["", "## Scores", "", "| Group | Score |", "| --- | ---: |"])
-    for group, value in result["scores"].items():
-        lines.append(f"| {_cell(group)} | {_score_text(value)} |")
+
+    lines = ["# Benchmark result", "", _summary(result, execution), "", "## Scores", "",
+             "| Group | Score |", "| --- | ---: |"]
+    for key, label in (("overall", "Overall"), ("coding", "Coding"), ("tool_calling", "Tool Calling")):
+        score = result["scores"].get(key)
+        if not score or not score["total"]:
+            continue
+        value = _score_text(score)
+        if key == "overall":
+            lines.append(f"| **{label}** | **{value}** |")
+        else:
+            lines.append(f"| {label} | {value} |")
+    tasks = result["tasks"]
+    _failures(lines, tasks)
     details = result.get("details", {})
     for field, groups in details.get("breakdowns", {}).items():
+        if not groups:
+            continue
         lines.extend(["", f"## {field.title()}", "", "| Group | Score |", "| --- | ---: |"])
-        for name, value in groups.items():
-            lines.append(f"| {_cell(name)} | {_score_text(value)} |")
-    totals = result.get("performance", {})
-    lines.extend(["", "## Performance", "", "| Metric | Value |", "| --- | ---: |"])
-    if "agent" in result:
-        for key in ("suite_duration_seconds", "agent_turns", "tool_calls"):
-            lines.append(f"| {key} | {_number(totals.get(key))} |")
-        lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Agent turns |",
-                      "| --- | --- | --- | ---: |"])
-        for task in result["tasks"]:
-            lines.append(f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cell(task.get('reason'))} | "
-                         f"{task.get('agent_turns', 0)} |")
-        return "\n".join(lines) + "\n"
-    for key in ("suite_duration_seconds", "api_duration_seconds", "sandbox_duration_seconds", "compile_duration_seconds",
-                "execution_duration_seconds", "request_count", "request_attempts", "mean_first_token_seconds",
-                "first_token_seconds_observed", "mean_first_content_seconds", "first_content_seconds_observed",
-                "prompt_tokens", "completion_tokens", "reasoning_seconds", "reasoning_seconds_observed",
-                "reasoning_requests_observed", "reasoning_tokens", "total_tokens", "tool_calls",
-                "mean_client_tokens_per_second", "client_tokens_per_second_observed", "mean_server_tokens_per_second",
-                "server_tokens_per_second_observed"):
-        lines.append(f"| {key} | {_number(totals.get(key))} |")
-    lines.append(f"| reasoning_token_ratio | {_percent(totals.get('reasoning_token_ratio'))} |")
-    lines.extend(["", "## Tasks", "", "| Task | Status | Reason | Duration (s) | Client tokens/s | "
-                  "Reasoning (s) | Reasoning tokens | Reasoning share | Observed (s) | Timed requests |",
-                  "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
-    for task in result["tasks"]:
-        metrics = task.get("metrics", {})
-        lines.append(f"| {_cell(task['id'])} | {_cell(task['status'])} | {_cell(task.get('reason'))} | "
-                     f"{_number(metrics.get('task_completion_seconds'))} | "
-                     f"{_number(metrics.get('client_tokens_per_second'))} | "
-                     f"{_number(metrics.get('reasoning_seconds'))} | {_number(metrics.get('reasoning_tokens'))} | "
-                     f"{_percent(metrics.get('reasoning_token_ratio'))} | "
-                     f"{_number(metrics.get('reasoning_seconds_observed'))} | "
-                     f"{_number(metrics.get('reasoning_requests_observed'))} |")
-    lines.extend(["", "Client throughput includes network and protocol overhead.", "",
-                  "Reasoning time requires timing for every request. Observed time sums only requests with "
-                  "explicit streamed reasoning spans. Reasoning share is the fraction "
-                  "of completion tokens reported as reasoning by the server.", ""])
+        for name, score in groups.items():
+            lines.append(f"| {_cell(name).replace('_', ' ')} | {_score_text(score)} |")
+    _specialties(lines, details)
+    _performance(lines, result.get("performance", {}), len(tasks))
+    _tasks(lines, tasks, "agent" in result)
+    _metric_table(lines, "Environment")
+    lines.append(f"| Execution | {execution} |")
+    if "platform" in runtime:
+        lines.append(f"| Platform | {_cell(runtime['platform'])} |")
+    for name, version in sorted(runtime.get("toolchains", {}).items()):
+        lines.append(f"| {_cell(name)} | {_cell(version)} |")
+    lines.extend(["", f"Dataset hash: `{_cell(result['dataset']['sha256'])}`", ""])
     return "\n".join(lines)

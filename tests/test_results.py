@@ -50,23 +50,58 @@ class ResultsTests(unittest.TestCase):
                   "scores": score_groups(tasks), "details": score_details(tasks),
                   "performance": performance_totals(tasks)}
         text = report(result)
-        for value in ("Go", "bugfix", "easy", "go-one", "incorrect_output", "mean_first_token_seconds", "prompt_tokens"):
+        for value in ("Go", "bugfix", "easy", "go-one", "Incorrect output", "Avg. first token", "Prompt tokens",
+                      "Run mode: `go`", "Status: **Complete**", "| Execution | Docker |", "| go | go version |"):
             self.assertIn(value, text)
-        for value in ("Run mode: `go`", "Status: **Complete**", "Language filter: `go`",
-                      "Task filter: `N/A`", "http://example/v1", "| Execution | Docker |", "| go | go version |"):
-            self.assertIn(value, text)
-        for value in ("build-hash", "image-id", "base-digest"):
+        for value in ("build-hash", "image-id", "base-digest", "http://example/v1", "Language filter:", "Task filter:"):
             self.assertNotIn(value, text)
         self.assertNotIn("| Repeat |", text)
         self.assertNotIn("repeats", result["details"])
         self.assertNotIn("private model answer", text)
         self.assertNotIn("private raw response", text)
         self.assertEqual(result["performance"]["total_tokens"], 15)
-        self.assertIn("| reasoning_token_ratio | 40.00% |", text)
-        self.assertIn("| reasoning_seconds | 0.200 |", text)
-        self.assertIn("| 0.200 | 2 | 40.00% | 0.200 | 1 |", text)
-        self.assertIn("| reasoning_seconds_observed | 0.200 |", text)
-        self.assertIn("| reasoning_requests_observed | 1 |", text)
+        self.assertIn("| Reasoning share | 40.00% |", text)
+        self.assertIn("| Observed reasoning time | 0.200 s (requests: 1/1) |", text)
+        self.assertIn("| go-one | Failed | - | 2.40 | - | 5 | 40.00% |", text)
+        self.assertLess(text.index("**Overall**"), text.index("| Coding |"))
+        self.assertTrue(text.endswith("Dataset hash: `hash`\n"))
+
+    def test_report_duration_uses_total_hours_and_keeps_precise_seconds(self):
+        result = {"model": {"id": "fixture"}, "dataset": {"sha256": "hash"}, "scores": {}, "tasks": []}
+        self.assertIn("Duration: `N/A`", report(result))
+        result["performance"] = {"suite_duration_seconds": 3214.875}
+        text = report(result)
+        self.assertIn("Duration: `00:53:34`", text)
+        self.assertIn("| Total duration | 3,214.875 s |", text)
+        result["agent"] = "fixture"
+        result["performance"]["suite_duration_seconds"] = 90061
+        self.assertIn("Duration: `25:01:01`", report(result))
+
+    def test_report_separates_unresolved_tasks_and_partial_metrics(self):
+        tasks = [{"id": "code", "kind": "coding", "status": "Failed", "reason": "incorrect_output",
+                  "execution": {"passed": 7, "total": 8, "cases": [{"expected": "hidden vector"}]},
+                  "metrics": {"request_count": 2, "request_attempts": 3, "first_content_seconds": [None, 1.25]}},
+                 {"id": "review", "kind": "review", "status": "Failed", "tp": 1, "fp": 0, "fn": 1},
+                 {"id": "tool", "kind": "tool", "status": "Passed", "tool_metrics": {
+                     "calls": 2, "correct_tool": 2, "correct_arguments": 1, "successful_calls": 1,
+                     "invalid_calls": 1, "repeated_calls": 0, "task_completed": True}},
+                 {"id": "error", "kind": "coding", "status": "Infrastructure Error", "reason": "docker_unavailable"},
+                 {"id": "pending", "kind": "tool", "status": "Skipped"}]
+        text = report({"model": {"id": "fixture"}, "dataset": {"sha256": "hash"}, "tasks": tasks,
+                       "scores": score_groups(tasks), "details": score_details(tasks),
+                       "performance": performance_totals(tasks)})
+        failed, unresolved = text.split("## Unresolved Tasks")
+        self.assertIn("| code | Incorrect output | 7/8 |", failed)
+        self.assertIn("| review | Review mismatch | - |", failed)
+        self.assertNotIn("Infrastructure Error", failed)
+        self.assertNotIn("hidden vector", text)
+        self.assertIn("| error | Infrastructure Error | Docker unavailable |", unresolved)
+        self.assertIn("1 skipped or pending", unresolved)
+        self.assertIn("| F1 | 66.67% |", text)
+        self.assertIn("| Tasks evaluated | 1/2 |", text)
+        self.assertIn("| Argument accuracy | 50.00% |", text)
+        self.assertIn("1.25 s (requests: 1/2)", text)
+        self.assertIn("| API attempts including retries | 3 |", text)
 
     def test_partial_reasoning_aggregation_counts_requests_not_tasks(self):
         partial = {"metrics": {"request_attempts": 3, "request_count": 3, "reasoning_seconds": None,
@@ -134,5 +169,7 @@ class ResultsTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), result)
         text = report(result)
         self.assertIn("| Execution | N/A |", text)
+        self.assertNotIn("## Failed Tasks", text)
+        self.assertIn("## Unresolved Tasks", text)
         self.assertIn("Status: **Incomplete**", text)
         self.assertIn("Run mode: `full`", text)

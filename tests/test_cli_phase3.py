@@ -32,6 +32,70 @@ def working_directory(path):
         os.chdir(previous)
 
 
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(working_directory(directory))
+        self.enterContext(patch("llm_coding_bench.workspace._ROOT", Path.cwd() / "tmp"))
+        Path("config.toml").write_text("invalid TOML")
+        Path("tmp").mkdir()
+        Path("tmp/keep").write_text("keep")
+        self.errors = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_preview_is_marked_and_does_not_create_results_or_clear_scratch(self):
+        self.assertEqual(main(["--report"]), 0)
+        preview = Path("results/preview.md")
+        text = preview.read_text(encoding="utf-8")
+        self.assertIn("PREVIEW ONLY", text)
+        self.assertIn("## Failed Tasks", text)
+        self.assertIn("## Code Review", text)
+        self.assertIn("## Tool Calling", text)
+        self.assertIn("## Performance", text)
+        self.assertEqual(list(preview.parent.iterdir()), [preview])
+        self.assertTrue(Path("tmp/keep").exists())
+        self.assertEqual(main(["--report"]), 0)
+        preview.write_text("real report")
+        self.assertEqual(main(["--report"]), 2)
+        self.assertEqual(preview.read_text(), "real report")
+
+    def test_glob_and_explicit_paths_render_saved_scores_only_once(self):
+        result = {"model": {"id": "saved"}, "dataset": {"sha256": "old-hash"}, "tasks": [],
+                  "scores": {"overall": {"total": 4, "passed": 3, "percent": 75}}, "status": "Complete"}
+        raw = json.dumps(result).encode()
+        Path("some run.json").write_bytes(raw)
+        Path("some run.md").write_text("old")
+        Path("agent").mkdir()
+        Path("agent/report.json").write_bytes(json.dumps(dict(result, agent="local")).encode())
+        self.assertEqual(main(["--report", "*.json", "some run.json", "agent/report.json"]), 0)
+        self.assertEqual(self.output.getvalue().count("some run.md"), 1)
+        self.assertEqual(Path("some run.json").read_bytes(), raw)
+        self.assertIn("75.00% (3/4)", Path("some run.md").read_text(encoding="utf-8"))
+        self.assertIn("Agent: `local`", Path("agent/report.md").read_text(encoding="utf-8"))
+        self.assertTrue(Path("tmp/keep").exists())
+
+    def test_bad_files_preserve_old_markdown_and_do_not_block_others(self):
+        Path("a.json").write_text("broken")
+        Path("a.md").write_text("keep")
+        Path("b.json").write_text("{}")
+        Path("c.json").write_text(json.dumps({"model": {"id": "valid"}, "dataset": {"sha256": "hash"},
+                                               "tasks": [], "scores": {"overall": {"total": 0}}}))
+        self.assertEqual(main(["--report", "missing*.json", ".", "*.json"]), 2)
+        self.assertIn("missing*.json", self.errors.getvalue())
+        self.assertIn("a.json", self.errors.getvalue())
+        self.assertIn("b.json", self.errors.getvalue())
+        self.assertEqual(Path("a.md").read_text(), "keep")
+        self.assertFalse(Path("b.md").exists())
+        self.assertIn("Model: `valid`", Path("c.md").read_text(encoding="utf-8"))
+
+    def test_report_conflicts_with_run_options(self):
+        for flag in ("--native", "--rebuild", "--smoke", "--list-models"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit) as error:
+                main(["--report", flag])
+            self.assertEqual(error.exception.code, 2)
+        self.assertFalse(Path("results").exists())
+
+
 class RebuildTests(unittest.TestCase):
     def test_standalone_rebuild_skips_benchmark_setup(self):
         image = {"image_name": "llm-coding-bench:latest", "toolchains": {"python": "Python 3.13"}}
@@ -156,11 +220,11 @@ class CliTests(unittest.TestCase):
                     if effort:
                         self.assertEqual(connection["reasoning_effort"], effort)
                         self.assertEqual(policy["reasoning_effort"], effort)
-                        self.assertIn(f"Requested reasoning effort: `{effort}`", report)
+                        self.assertIn(f"Reasoning: `{effort}`", report)
                     else:
                         self.assertNotIn("reasoning_effort", connection)
                         self.assertNotIn("reasoning_effort", policy)
-                        self.assertNotIn("Requested reasoning effort", report)
+                        self.assertIn("Reasoning: `server default`", report)
 
     def test_invalid_reasoning_fails_before_discovery(self):
         with tempfile.TemporaryDirectory() as temp, working_directory(temp), patch.dict(
@@ -245,8 +309,10 @@ class CliTests(unittest.TestCase):
             self.assertIn(f"Dataset version: `{manifest['version']}`", report)
             self.assertIn(result["dataset"]["sha256"], report)
             self.assertIn(f"| expert | 100.00% ({experts}/{experts})", report)
-            self.assertIn("| problem_diagnosis | 100.00% (6/6)", report)
-            self.assertIn("| context_understanding | 100.00% (3/3)", report)
+            self.assertIn("| problem diagnosis | 100.00% (6/6)", report)
+            self.assertIn("| context understanding | 100.00% (3/3)", report)
+            self.assertNotIn("## Failed Tasks", report)
+            self.assertNotIn("## Unresolved Tasks", report)
             self.assertEqual(result["status"], "Complete")
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, path.with_suffix(".md").read_text())
