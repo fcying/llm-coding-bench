@@ -571,17 +571,17 @@
     }
   },
   {
-    "id": "go-timeout-option",
+    "id": "go-capacity-option",
     "version": "1.0.0",
     "language": "Go",
     "category": "instruction_following",
     "difficulty": "medium",
     "kind": "coding",
-    "prompt": "Write a complete Go program. Extend a CLI timeout parser without changing its legacy wire format. Read 0..120 LF-terminated lines of up to 100 printable ASCII bytes each. Treat each entire line independently; do not trim whitespace or fold case.\n\n- Legacy: a nonempty string of decimal digits means milliseconds. A legacy value of zero disables the timeout. Also accept the exact new word off to disable it.\n- New explicit durations: digits followed by ms, or digits optionally followed by a dot and 1..3 fractional digits, then s. Digits always means one or more ASCII digits; leading zeros are allowed everywhere. Convert seconds to milliseconds exactly. Explicit durations cannot disable the timeout.\n- Validate the entire grammar before checking range. Any extra characters, sign, missing digits, unsupported precision or wrong unit: ERR syntax. A syntactically valid duration outside 1..60000 milliseconds: ERR range, except for the disable forms. Even a number too large for a machine integer gets a range error if well formed.\n\nOutput one LF-terminated line per input: the error text above, TIMEOUT=off if disabled, or TIMEOUT=N with N in decimal milliseconds without leading zeros. No unit in the output.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
+    "prompt": "Write a complete Go program to extend a CLI storage limit parser. Read 0..120 LF-terminated lines of up to 100 printable ASCII bytes each. Parse each whole line independently, case sensitively, without trimming. Digits means one or more decimal ASCII digits; leading zeros are allowed.\n\n- Legacy: bare digits specify bytes. Bare zero (including all zeros) and the exact word unlimited mean no limit.\n- Explicit: digits, optionally a dot and 1..3 fractional digits, immediately followed by a unit. B means bytes. KB, MB, GB multiply by successive powers of 1000; KiB, MiB, GiB by successive powers of 1024. Explicit zero never means unlimited.\n\nOutput one LF-terminated line per input. First reject any grammar violation as ERR syntax, even on huge numbers. For no limit output LIMIT=unlimited. Otherwise convert exactly, without rounding: any non-integral byte count gives ERR precision, even if also out of range. An integral count outside 1..4294967295 gives ERR range, including machine overflow. For a valid limit output LIMIT=N with N in decimal bytes without leading zeros.\n\nUse only the Go standard library. Read stdin, write only the specified output to stdout, and terminate successfully. Return only the complete main.go source as plain text without Markdown fences.",
     "design": {
-      "skills": "Extend a duration option with precise conversion, backward compatibility and stable error classes.",
-      "rationale": "Legacy zero differs from typed zero, and grammar, exact fractional scale and overflow precedence constrain each other.",
-      "risk": "Some duration libraries accept extra units or round excess precision. Cases distinguish these extensions from valid boundary values and use long decimal strings."
+      "skills": "Preserve legacy zero semantics while converting SI and IEC capacities to exact whole bytes.",
+      "rationale": "The unit changes both the scale and whether a decimal fraction represents a whole byte. Syntax precedes precision, which precedes range.",
+      "risk": "Rounding, fixed-width overflow and permissive unit parsing can misclassify near-boundary or very long inputs."
     },
     "source_file": "main.go",
     "compile": [
@@ -594,25 +594,37 @@
     "run": [
       "{artifact}"
     ],
-    "reference": "benchmarks/go/timeout-option/reference.go",
-    "vectors": "benchmarks/go/timeout-option/vectors.json",
+    "reference": "benchmarks/go/capacity-option/reference.go",
+    "vectors": "benchmarks/go/capacity-option/vectors.json",
     "mutations": [
       {
-        "description": "Apply legacy zero semantics even to explicit units.",
-        "find": "m[2] == \"\" && n == 0",
-        "replace": "n == 0 && m[4] == \"\"",
+        "description": "Allow explicit zero to remove the limit.",
+        "find": "unit == \"\" && n.Sign() == 0",
+        "replace": "n.Sign() == 0",
         "case": 2
       },
       {
-        "description": "Interpret tenths and hundredths as millisecond digits.",
-        "find": "(m[4] + \"000\")[:3]",
-        "replace": "m[4]",
+        "description": "Treat a binary kilobyte as 1000 bytes.",
+        "find": "\"KiB\": 1 << 10",
+        "replace": "\"KiB\": 1000",
         "case": 1
       },
       {
-        "description": "Misclassify numeric overflow as a grammar failure.",
-        "find": "if err != nil || n > 60000 {",
-        "replace": "if err != nil { return \"ERR syntax\" }\n\tif n > 60000 {",
+        "description": "Truncate fractional bytes to the next lower whole byte.",
+        "find": "if remainder.Sign() != 0 {",
+        "replace": "if remainder.Sign() < 0 {",
+        "case": 2
+      },
+      {
+        "description": "Allow fractions on legacy values without a unit.",
+        "find": "m == nil || (m[2] != \"\" && m[4] == \"\")",
+        "replace": "m == nil",
+        "case": 3
+      },
+      {
+        "description": "Check the range after narrowing the byte count to 64 bits.",
+        "find": "n.BitLen() > 32",
+        "replace": "n.Uint64() > 4294967295",
         "case": 4
       }
     ],

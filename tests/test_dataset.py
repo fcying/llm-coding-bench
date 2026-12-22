@@ -41,7 +41,7 @@ class DatasetTests(unittest.TestCase):
         cls.manifest, cls.tasks = load_dataset(DATASET)
 
     def test_version_distribution_and_selection(self):
-        self.assertEqual(self.manifest["version"], "8.0.0")
+        self.assertEqual(self.manifest["version"], "8.1.0")
         full = select_tasks(self.manifest, self.tasks, "full")
         self.assertEqual(len({t["id"] for t in full}), 40)
         self.assertEqual({t["language"] for t in full}, LANGUAGES)

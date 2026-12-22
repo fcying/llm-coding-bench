@@ -91,8 +91,8 @@ else
     # Default queue: one model and reasoning level per line.
     bench terra high
     bench luna max
-    # bench luna high
-    # bench qwen high
+    bench luna high
+    bench qwen high
 
     printf 'Batch queue (%d runs):\n' "${#models[@]}"
     for i in "${!models[@]}"; do

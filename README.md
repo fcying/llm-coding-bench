@@ -1,6 +1,6 @@
 # llm-coding-bench
 
-Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 8.0.0 has 10 tasks each for Go, C, Python and simulated tools. Compare scores only across runs with the same dataset hash. Do not combine v7 and v8 scores.
+Benchmark coding and tool calling with an OpenAI-compatible Chat Completions API. Dataset 8.1.0 has 10 tasks each for Go, C, Python and simulated tools. Version 8.1 replaces the Go duration parser with `go-capacity-option`, a storage limit parser. Compare scores only across runs with the same dataset hash.
 
 ## What v8 measures
 
@@ -69,7 +69,7 @@ Each Docker build uses a temporary Buildx configuration under `tmp/` instead of 
 
 For other runs, set `BENCH_REASONING` in `config.toml` or the environment to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Leave it unset or empty to omit `reasoning_effort` and use the server default. `none` explicitly requests no reasoning. Supported values depend on the model. Reports record the requested setting, not whether the server honored it.
 
-Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format, with the full dataset version before the timestamp, e.g. `model_full_high_Q4_v8.0.0_20261221_153837.json` and its matching `.md`. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
+Each run saves a Markdown report and detailed JSON results in `results/`. Docker and native runs use the same filename format, with the full dataset version before the timestamp, e.g. `model_full_high_Q4_v8.1.0_20261221_153837.json` and its matching `.md`. The report shows scores first, separates failed tasks from unresolved ones, and includes review and tool metrics when available. The **Environment** section lists toolchain versions and the full dataset hash. The API endpoint is recorded only in JSON.
 
 Chat requests retry connection failures and HTTP 408, 429, 500, 502, 503 and 504. HTTP retries wait 1 then 2 seconds unless the server specifies `Retry-After`. All attempts, including `stream_options` fallback, share `BENCH_TIMEOUT` and a limit of three attempts per request. A retry repeats only the current turn, not completed tool calls. If the request still fails, the run stops at the first `API Error` and marks the remaining tasks as skipped.
 
